@@ -1,0 +1,33 @@
+{
+  "name": "pdf-quiz",
+  "version": "1.0.0",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test tests/parser.test.js tests/api.test.js",
+    "test:e2e": "node tests/e2e.mjs",
+    "make:fixtures": "node scripts/make-fixtures.mjs"
+  },
+  "description": "PDF 題本線上作答系統（教師出題、學生隨堂測驗）",
+  "dependencies": {
+    "@libsql/client": "^0.18.0",
+    "@napi-rs/canvas": "^0.1.100",
+    "@tesseract.js-data/chi_tra": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "express": "^4.22.3",
+    "katex": "^0.19.1",
+    "multer": "^2.5.0",
+    "pdfjs-dist": "^4.10.38",
+    "qrcode": "^1.5.4",
+    "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  }
+}

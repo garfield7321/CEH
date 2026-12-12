@@ -1,0 +1,8 @@
+node_modules/
+data/
+.env
+*.log
+test-output/
+# 題本可能有著作權，除測試用範例外一律不進版控
+*.pdf
+!tests/fixtures/*.pdf

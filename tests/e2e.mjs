@@ -1,0 +1,132 @@
+// 瀏覽器驗收：啟動真實伺服器，以介面操作完成整個流程。畫面存於 test-output/
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { launch } from './browser.mjs';
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const out = path.join(root, 'test-output'); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out);
+const PORT = 3987; const URL_ = `http://localhost:${PORT}`;
+const server = spawn(process.execPath, ['server/index.js'], { cwd: root, stdio: 'inherit', env: { ...process.env, PORT, DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'quiz-e2e-')), TEACHER_SIGNUP_CODE: 'SCHOOL', TURSO_DATABASE_URL: '' } });
+for (let i = 0; i < 50; i++) { try { await fetch(`${URL_}/healthz`); break; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+
+const browser = await launch();
+const errors = []; let n = 0;
+const pass = (t) => console.log(`✔ ${++n}. ${t}`);
+async function open(opts) { const ctx = await browser.newContext({ locale: 'zh-TW', ...opts }); const p = await ctx.newPage(); p.setDefaultTimeout(15000); p.on('pageerror', (e) => errors.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/status of 4\d\d/.test(m.text())) errors.push(m.text()); }); return p; }
+const shot = (p, name, full) => p.screenshot({ path: path.join(out, `${name}.png`), fullPage: !!full });
+const noOverflow = async (p, where) => assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${where} 不應出現水平捲動`);
+const phone = { viewport: { width: 375, height: 740 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
+
+try {
+  /* ── 教師 ── */
+  const t = await open({ viewport: { width: 1440, height: 900 } });
+  await t.goto(`${URL_}/teacher`); await t.getByText('第一次使用，建立帳號').click();
+  await t.locator('#name').waitFor(); await t.fill('#username', 'demo.teacher'); await t.fill('#name', '測試'); await t.fill('#password', 'demo-pass-123'); await t.fill('#signupCode', 'SCHOOL'); await t.getByRole('button', { name: '建立帳號' }).click();
+  await t.getByRole('button', { name: '建立第一份試卷' }).click(); await t.fill('#nt', '資訊科技 第一次小考'); await t.fill('#nc', '20'); await t.locator('dialog').getByRole('button', { name: '建立試卷' }).click();
+  await t.setInputFiles('#file', path.join(root, 'tests/fixtures/quiz-25.pdf')); await t.getByRole('button', { name: '上傳並擷取題目' }).click();
+  await t.getByText(/擷取 25 題，其中 25 題附答案，1 題內容需修正/).waitFor(); await shot(t, '01-匯入');
+  pass('上傳 25 題 PDF，擷取 25 題與答案頁，並偵測到 1 題缺選項');
+
+  await t.getByRole('link', { name: '校對題目' }).click(); await t.locator('.stage canvas').waitFor(); assert.equal(await t.locator('.qrow').count(), 25);
+  const boxes = t.locator('.qrow input[type=checkbox]');
+  for (let i = 0; i < 19; i++) await boxes.nth(i).check();
+  await t.getByText('已選 19／20 題').waitFor();
+  await t.getByRole('link', { name: '設定與發布' }).click(); await t.getByRole('button', { name: '發布試卷' }).click();
+  await t.getByText(/已選 19 題，與設定的 20 題不符，還差 1 題/).first().waitFor(); await shot(t, '02-阻止發布', true);
+  pass('題數不符（19／20）時提示並阻止發布');
+
+  await t.getByRole('link', { name: '校對與選題' }).click();
+  await t.locator('.qopen').nth(22).click(); await t.getByText('缺少選項 C').waitFor();
+  await t.getByRole('button', { name: '確認校對，下一題' }).click(); await t.getByText(/都完整後，才能標為已校對/).waitFor();
+  pass('缺少選項的題目無法標為已校對');
+  await t.locator('[name=opt_c]').fill('區塊鏈');
+  await t.waitForTimeout(800); await shot(t, '03-校對');
+  await t.getByRole('button', { name: '確認校對，下一題' }).click(); await t.locator('.qrow').nth(22).getByText('已校對').waitFor();
+  await boxes.nth(22).check(); await t.getByText('已選 20／20 題').waitFor();
+
+  // 在原始 PDF 框選擷取圖片，插入題目
+  await t.locator('.qopen').nth(6).click(); await t.waitForTimeout(800); await t.locator('[name=stem]').focus();
+  const before = (await t.locator('[name=stem]').inputValue()).match(/img:/g).length;
+  await t.getByRole('button', { name: '框選擷取圖片' }).click(); const b = await t.locator('.stagewrap').boundingBox();
+  await t.mouse.move(b.x + 60, b.y + 80); await t.mouse.down(); await t.mouse.move(b.x + 260, b.y + 200, { steps: 5 }); await t.mouse.up();
+  await t.getByText('已將擷取的圖片插入題目').waitFor(); assert.equal((await t.locator('[name=stem]').inputValue()).match(/img:/g).length, before + 1);
+  await t.locator('[name=stem]').evaluate((e) => { const l = e.value.split('\n').filter((x) => x); e.value = l.filter((x, i) => !x.includes('img:') || l.findIndex((y) => y.includes('img:')) === i).join('\n'); e.dispatchEvent(new Event('input', { bubbles: true })); });
+  pass('可在原始 PDF 上框選擷取圖片並插入題目');
+
+  // 逐題確認
+  await t.getByRole('button', { name: /^已選待校對/ }).click();
+  for (let i = 19; i > 0; i--) { await t.locator('.qrow').first().locator('.qopen').click(); const id = await t.locator('.qrow').first().getAttribute('data-id'); await t.locator(`.qrow[data-id="${id}"].on`).waitFor(); await t.getByRole('button', { name: '確認校對，下一題' }).click(); await t.locator(`.qrow[data-id="${id}"] .tag.ok`).waitFor(); await t.getByRole('button', { name: /^已選待校對/ }).click(); await t.getByRole('button', { name: `已選待校對 ${i - 1}`, exact: true }).waitFor(); }
+  await t.getByRole('link', { name: '排序與配分' }).click(); await t.locator('.order li').nth(19).waitFor(); await t.getByText('每題 5 分，滿分 100 分').waitFor();
+  await t.getByRole('button', { name: '第 4 題上移' }).click(); await t.locator('.order li').nth(2).getByText(/Python/).waitFor(); await shot(t, '04-排序');
+  pass('逐題校對、勾選 20 題並調整順序');
+  await t.getByRole('button', { name: '學生視角預覽' }).click(); await t.locator('dialog').getByText('第 1／20 題｜已確認 0 題').waitFor(); await shot(t, '05-預覽'); await t.getByRole('button', { name: '關閉預覽' }).click();
+  pass('學生視角預覽');
+  await t.getByRole('link', { name: '設定與發布' }).click(); await t.getByText('20 題皆已校對，可以發布').waitFor(); await t.getByRole('button', { name: '發布試卷' }).click();
+  const code = (await t.locator('.bigcode').textContent()).trim(); assert.match(code, /^[A-Z0-9]{6}$/); await t.locator('.qr').evaluate((i) => i.complete || new Promise((r) => { i.onload = r; })); await shot(t, '06-發布', true);
+  pass('發布後產生作答連結、QR Code 與測驗代碼');
+
+  /* ── 學生（手機） ── */
+  const s = await open(phone);
+  await s.goto(URL_); await s.fill('#code', code.toLowerCase()); await shot(s, '10-輸入代碼'); await s.getByRole('button', { name: '進入測驗' }).click();
+  await s.fill('#className', '201'); await s.fill('#seatNo', '5'); await s.fill('#name', '陳同學'); await shot(s, '11-填寫資料'); await s.getByRole('button', { name: '開始作答' }).click();
+  const prog = (a, c, total = 20) => s.getByText(`第 ${a}／${total} 題｜已確認 ${c} 題`).waitFor();
+  const btn = (name) => s.getByRole('button', { name, exact: true }); const pick = (k) => s.locator(`label.opt[data-k=${k}]`).click();
+  await prog(1, 0); assert.ok(await btn('確定').isDisabled()); assert.ok(await btn('上一題').isDisabled());
+  pass('第一題停用「上一題」；未選選項時「確定」停用');
+  await pick('A'); await s.getByText('尚未確認，請按「確定」').waitFor(); await btn('確定').click(); await s.getByText('答案已確認').waitFor(); await prog(1, 1); await shot(s, '12-已確認'); await noOverflow(s, '手機作答頁');
+  pass('按「確定」後停留原題並顯示「答案已確認」');
+  await btn('下一題').click(); await prog(2, 1); await btn('下一題').click(); await prog(3, 1);
+  const pre = await s.locator('.stem pre').innerText(); assert.ok(pre.includes('\n    if i % 2 == 0:\n        total += i\n')); await shot(s, '13-程式碼');
+  pass('可跳過題目；程式碼保留縮排與換行');
+  await pick('D'); await btn('上一題').click(); await prog(2, 1); await btn('上一題').click(); await prog(1, 1); await s.getByText('答案已確認').waitFor();
+  await pick('B'); await s.getByText('尚未確認，請按「確定」').waitFor(); await prog(1, 0); await btn('確定').click(); await prog(1, 1); await pick('A'); await btn('確定').click(); await prog(1, 1);
+  pass('回上一題、修改答案後變「尚未確認」，須重新確認');
+  await btn('下一題').click(); await btn('下一題').click(); await prog(3, 1); assert.ok(await s.locator('label.opt.on[data-k=D]').isVisible());
+  await s.getByText('已自動儲存').waitFor(); await s.reload(); await prog(3, 1); assert.ok(await s.locator('label.opt.on[data-k=D]').isVisible()); await s.getByText('尚未確認，請按「確定」').waitFor(); await btn('上一題').click(); await btn('上一題').click(); await s.getByText('答案已確認').waitFor();
+  pass('重新整理後恢復題號、選項與確認狀態');
+  // 斷線後恢復
+  await s.context().setOffline(true); await btn('下一題').click(); await pick('C'); await btn('確定').click(); await s.getByText('連線中斷，重試中…').waitFor(); await shot(s, '14-斷線'); assert.equal(await s.getByText('答案已確認').count(), 0); await s.context().setOffline(false); await s.getByText('答案已確認').waitFor({ timeout: 20000 }); await prog(2, 2);
+  pass('斷線時不會誤報已確認，恢復連線後自動補存');
+
+  // 依序作答到最後一題：第 3 題留「未確認」，第 4 題跳過
+  // 出題順序：原第 1,2,4,3,5…19,23 題，正解如下
+  const key = 'ACBBCCBCDBBCCBDACDBA';
+  await btn('下一題').click(); await btn('下一題').click();
+  for (let i = 5; i <= 20; i++) { await btn('下一題').click(); await s.getByText(new RegExp(`第 ${i}／20 題`)).waitFor(); await pick(i === 6 ? 'A' : key[i - 1]); await btn('確定').click(); await s.getByText('答案已確認').waitFor(); if (i === 7) { await s.locator('.stem img').first().evaluate((im) => im.decode()); await shot(s, '15-圖片題'); } if (i === 6) await shot(s, '15-表格題'); }
+  await prog(20, 18); assert.equal(await btn('下一題').count(), 0); assert.ok(await btn('繳交').isVisible()); await shot(s, '16-最後一題');
+  pass('最後一題以「繳交」取代「下一題」，並保留「確定」「上一題」');
+  await btn('繳交').click(); const d = s.locator('dialog'); await d.getByText('只有已確認的答案會計分', { exact: false }).waitFor(); assert.deepEqual(await d.locator('.sum dd').allTextContents(), ['18 題', '1 題', '1 題']); assert.deepEqual(await d.locator('.chip').allTextContents(), ['第 3 題', '第 4 題']); await shot(s, '17-繳交確認');
+  await d.getByRole('button', { name: '返回檢查' }).click(); await prog(3, 18);
+  pass('繳交前列出未確認與未選答題號，「返回檢查」回到第一道');
+  await s.locator('.q-map button').nth(19).click(); await btn('繳交').click(); await s.locator('dialog').getByRole('button', { name: '確認繳交' }).dblclick(); await s.getByText('已完成繳交').waitFor();
+  assert.match(await s.locator('.score').textContent(), /^85／100/); await s.getByText('答對 17／20 題').waitFor(); await s.getByText('正確答案尚未公布').waitFor(); await shot(s, '18-成績');
+  await s.reload(); await s.getByText('已完成繳交').waitFor();
+  pass('有未完成題目仍可確認繳交；17／20 題正確得 85 分，重新整理不重複繳交');
+
+  /* ── 成績 ── */
+  await t.getByRole('link', { name: '作答與成績' }).click(); await t.getByText('已繳交 1 人').waitFor(); await shot(t, '20-成績');
+  const [dl] = await Promise.all([t.waitForEvent('download'), t.getByRole('link', { name: '匯出 CSV' }).click()]); const csv = fs.readFileSync(await dl.path()); assert.deepEqual([...csv.subarray(0, 3)], [0xef, 0xbb, 0xbf]); assert.match(csv.toString('utf8'), /201,5,陳同學,已繳交,85,100,17,/); fs.copyFileSync(await dl.path(), path.join(out, '成績.csv')); assert.match(dl.suggestedFilename(), /資訊科技 第一次小考_成績\.csv/);
+  await t.getByRole('button', { name: '陳同學' }).click(); await t.locator('dialog').getByText('D（未確認）').waitFor(); await t.locator('dialog').getByRole('button', { name: '關閉' }).click();
+  pass('教師可查看逐題作答並匯出 UTF-8 BOM 的 CSV');
+  await t.getByRole('link', { name: '測驗連結' }).click(); await t.selectOption('#rel', 'now'); await t.getByRole('button', { name: '儲存設定' }).click(); await t.getByText('設定已儲存').waitFor(); await s.reload(); await s.locator('.review').nth(19).waitFor(); await shot(s, '19-公布答案', true);
+  pass('教師公布答案後，已繳交學生才看得到正確答案');
+
+  /* ── 單題試卷，手動新增題目 ── */
+  await t.getByRole('link', { name: '題本線上作答' }).click(); await t.getByRole('button', { name: '建立試卷' }).click(); await t.fill('#nt', '單題測驗'); await t.fill('#nc', '1'); await t.locator('dialog').getByRole('button', { name: '建立試卷' }).click();
+  await t.getByRole('button', { name: '不使用 PDF，手動新增題目' }).click(); await t.locator('[name=stem]').fill('若 \\(x^2=49\\) 且 \\(x>0\\)，則 \\(x\\) 為何？'); for (const [k, v] of Object.entries({ a: '5', b: '6', c: '\\(\\sqrt{49}\\)', d: '8' })) await t.locator(`[name=opt_${k}]`).fill(v);
+  await t.locator('.ans').nth(2).click(); await t.getByRole('button', { name: '確認校對，下一題' }).click(); await t.locator('.qrow .tag.ok').waitFor(); await t.locator('.qrow input').check(); await t.getByText('已選 1／1 題').waitFor();
+  await t.getByRole('link', { name: '設定與發布' }).click(); await t.getByRole('button', { name: '發布試卷' }).click(); const code2 = (await t.locator('.bigcode').textContent()).trim();
+  await s.goto(`${URL_}/t/${code2}`); await s.fill('#className', '201'); await s.fill('#seatNo', '5'); await s.fill('#name', '陳同學'); await btn('開始作答').click(); await prog(1, 0, 1);
+  assert.ok(await btn('上一題').isDisabled()); assert.ok(await btn('繳交').isVisible()); assert.ok(await btn('確定').isVisible()); assert.ok(await s.locator('.stem .katex').count()); await pick('C'); await btn('確定').click(); await s.getByText('答案已確認').waitFor(); await shot(s, '21-單題試卷'); await btn('繳交').click(); await s.locator('dialog').getByRole('button', { name: '確認繳交' }).click(); await s.getByText('已完成繳交').waitFor(); assert.match(await s.locator('.score').textContent(), /^100／100/);
+  pass('單題試卷直接顯示「確定」「繳交」並停用「上一題」，可正常繳交得 100 分');
+
+  /* ── 教師端手機版 ── */
+  const m = await open({ ...phone, storageState: await t.context().storageState() }); await m.goto(`${URL_}/teacher`); await m.getByText('我的試卷').first().waitFor(); await shot(m, '30-教師手機'); await noOverflow(m, '教師手機列表'); await m.getByRole('link', { name: /資訊科技/ }).click(); await m.locator('.bigcode').waitFor(); await noOverflow(m, '教師手機測驗頁');
+  pass('教師端手機版可用');
+  assert.deepEqual(errors.filter((e) => !/ERR_INTERNET_DISCONNECTED|Failed to load resource/.test(e)), [], '瀏覽器不應有錯誤');
+  console.log(`\n全部 ${n} 項驗收通過`);
+} catch (e) { console.error('✘ 失敗：', e); if (errors.length) console.error(errors); process.exitCode = 1; for (const [i, p] of browser.contexts().flatMap((c) => c.pages()).entries()) await shot(p, `fail-${i}`).catch(() => {}); } finally { await browser.close(); server.kill(); }
