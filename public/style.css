@@ -157,3 +157,8 @@ fieldset { border: 0; padding: 0; margin: .9rem 0; } legend { font-weight: 600; 
 @media (max-width: 760px) { .work { display: block; } .side { height: 46vh; position: static; border-bottom: 1px solid var(--line); } .order li { flex-wrap: wrap; } .order .qtext { flex: 1 1 70%; } .exams .meta { margin-left: 0; width: 100%; } .quiz { padding-left: .7rem; padding-right: .7rem; } .quiz-body { padding: 1rem; } .who { display: none; } }
 @media (prefers-reduced-motion: no-preference) { .opt, .q-map button { transition: background-color .12s, border-color .12s; } }
 .banner { background: var(--warn-l); color: var(--warn); font-weight: 600; padding: .7rem 1rem; border-radius: 8px; }
+
+.modes { margin-bottom: .6rem; padding-bottom: .6rem; border-bottom: 1px solid var(--line); display: grid; gap: .45rem; } .modes p, .modes label { margin: 0; } .modes .btn { justify-self: start; }
+.seg { display: grid; grid-template-columns: repeat(3, auto); } .seg button { border: 1px solid #a9b7b1; background: #fff; padding: .3rem .3rem; min-height: 38px; font-size: .88rem; } .seg button + button { border-left: 0; } .seg button:first-child { border-radius: 7px 0 0 7px; } .seg button:last-child { border-radius: 0 7px 7px 0; } .seg [aria-pressed=true] { background: var(--board); color: #fff; border-color: var(--board); }
+.side { overflow-y: auto; } .qlist { flex: 1 0 240px; }
+@media (max-width: 760px) { .side { height: auto; } .qlist { flex: none; max-height: 46vh; } }

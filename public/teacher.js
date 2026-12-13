@@ -187,6 +187,33 @@ async function examView(id, tab) {
     const names = { all: '全部', bad: '需修正', todo: '待校對', sel: '已選', seltodo: '已選待校對' };
     const filters = h('div.filters');
     const shown = () => { const k = search.value.trim().toLowerCase(); return S.questions.filter((q) => tests[filter](q) && (!k || String(q.source_no) === k || FIELDS.some((f) => q[f].toLowerCase().includes(k)))); };
+    /* 選題模式 */
+    const MODES = { manual: '老師選題', random: '隨機選題', range: '指定範圍隨機' };
+    let mode = localStorage.getItem(`mode${id}`); if (!MODES[mode]) mode = 'manual';
+    const ranges = h('input', { id: 'rg', placeholder: '例如 1-100, 250-300', autocomplete: 'off', value: localStorage.getItem(`range${id}`) || '' });
+    const books = S.pdfs.filter((p) => S.questions.some((q) => q.pdf_id === p.id));
+    const book = h('select', { 'aria-label': '題本' }, h('option', { value: '' }, '所有題本'), books.map((p) => h('option', { value: String(p.id) }, p.filename)));
+    const only = h('input', { type: 'checkbox' });
+    const modeBox = h('div.modes');
+    const drawRandom = guard(async () => {
+      if (mode === 'range' && !ranges.value.trim()) { ranges.focus(); return toast('請輸入題號範圍，例如 1-100', true); }
+      if (sel.length && !await confirmBox('重新抽題', `目前已選的 ${sel.length} 題會換成新抽出的 ${E().question_count} 題。已校對的內容會保留。`, '重新抽題')) return;
+      await flush(); await saving;
+      const r = await api('POST', `/exams/${id}/draw`, { mode, ranges: ranges.value, pdf_id: Number(book.value) || null, reviewed_only: only.checked });
+      localStorage.setItem(`range${id}`, ranges.value);
+      await reload(); search.value = '';
+      filter = S.questions.some(tests.seltodo) ? 'seltodo' : 'sel';
+      drawModes(); drawList(); await open(shown()[0].id, true);
+      toast(`已從 ${r.pool} 題中抽出 ${r.ids.length} 題`);
+    });
+    function drawModes() {
+      modeBox.replaceChildren(h('div.seg', { role: 'group', 'aria-label': '選題模式' }, Object.entries(MODES).map(([k, v]) => h('button', { type: 'button', 'aria-pressed': String(k === mode), onclick: () => { mode = k; localStorage.setItem(`mode${id}`, k); drawModes(); } }, v))),
+        ...(mode === 'manual' ? [h('p.meta', '在下方清單勾選要用的題目。')] : [
+          ...(mode === 'range' ? [h('label', { for: 'rg' }, '題號範圍'), ranges, ...(books.length > 1 ? [book] : [])] : []),
+          h('label.check', only, '只抽已校對的題目'),
+          h('button.btn.small.primary', { type: 'button', onclick: drawRandom }, `${sel.length ? '重新抽題' : '開始抽題'}（${E().question_count} 題）`),
+          h('p.meta', '抽出後仍可在清單勾選增減。內容需修正的題目不會被抽到。')]));
+    }
     function drawList() {
       filters.replaceChildren(...Object.entries(names).map(([k, v]) => h('button', { type: 'button', 'aria-pressed': String(k === filter), onclick: () => { filter = k; drawList(); } }, `${v} ${S.questions.filter(tests[k]).length}`)));
       const qs = shown();
@@ -267,8 +294,8 @@ async function examView(id, tab) {
     }
 
     pane.setPdfs(S.pdfs);
-    body.replaceChildren(h('div.work', h('section.side', h('div.side-head', h('div.row', search, h('button.btn.small', { onclick: guard(async () => { await flush(); const n = await addQuestion(); filter = 'all'; search.value = ''; drawList(); open(n, true); }) }, '新增題目')), filters), listEl), editor, pane.el));
-    drawList();
+    body.replaceChildren(h('div.work', h('section.side', h('div.side-head', modeBox, h('div.row', search, h('button.btn.small', { onclick: guard(async () => { await flush(); const n = await addQuestion(); filter = 'all'; search.value = ''; drawList(); open(n, true); }) }, '新增題目')), filters), listEl), editor, pane.el));
+    drawModes(); drawList();
     const want = Number(sessionStorage.getItem(`q${id}`));
     open(byId().has(want) ? want : S.questions[0]?.id);
   }

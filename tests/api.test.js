@@ -103,6 +103,27 @@ test('匯入中斷後可重新匯入，不必重傳', async () => {
   const d = await wait(); assert.equal(d.pdfs[0].status, 'done'); assert.equal(d.questions.length, 18, '不可重複匯入');
 });
 
+test('隨機選題與指定範圍隨機選題', async () => {
+  const { id } = await T.ok('POST', '/exams', { title: '抽題', question_count: 5 });
+  for (let i = 0; i < 30; i++) await T.ok('POST', `/exams/${id}/questions`, Q(i + 1, 'A', { reviewed: i < 10 }));
+  const { run } = await import('../server/db.js');
+  const list = async () => (await T.ok('GET', `/exams/${id}`)).questions;
+  for (const [i, q] of (await list()).entries()) await run('UPDATE questions SET source_no=?, issues=? WHERE id=?', i + 1, i === 20 ? '[{"level":"error","msg":"x"}]' : '[]', q.id);
+  const nos = async () => (await list()).filter((q) => q.selected).sort((a, b) => a.position - b.position).map((q) => q.source_no);
+  const draw = (b) => T.req('POST', `/exams/${id}/draw`, b);
+  const seen = new Set();
+  for (let i = 0; i < 12; i++) { assert.equal((await draw({ mode: 'random' })).data.pool, 29); const n = await nos(); assert.equal(n.length, 5); assert.deepEqual(n, [...n].sort((a, b) => a - b)); n.forEach((x) => seen.add(x)); }
+  assert.ok(seen.size > 10, '每次抽題應不同'); assert.ok(!seen.has(21), '需修正的題目不可抽到');
+  assert.equal((await draw({ mode: 'range', ranges: '３－５， 12 ~ 13、28' })).data.pool, 6);
+  assert.ok((await nos()).every((n) => [3, 4, 5, 12, 13, 28].includes(n)));
+  assert.equal((await draw({ mode: 'random', reviewed_only: true })).data.pool, 10);
+  const before = await nos();
+  for (const b of [{ mode: 'range', ranges: '1-3' }, { mode: 'range', ranges: '' }, { mode: 'range', ranges: 'abc' }, { mode: 'range', ranges: '9-2' }, { mode: 'x' }]) assert.equal((await draw(b)).status, 400, JSON.stringify(b));
+  assert.deepEqual(await nos(), before, '失敗時保留原選題');
+  const other = new Client(); await other.ok('POST', '/auth/register', { username: 'drawer2', name: '李', password: 'password-2' });
+  assert.equal((await other.req('POST', `/exams/${id}/draw`, { mode: 'random' })).status, 404);
+});
+
 test('作答、未確認、改答、恢復、計分、重複繳交與 CSV', async () => {
   const { id, code } = await publish('計分測驗', ['A', 'B', 'C', 'D']);
   const { c, s } = await start(code, ' ２０１ ', '05', '=林同學');

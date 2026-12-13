@@ -223,6 +223,7 @@ teacher.delete('/questions/:id', wrap(async (req, res) => {
   await run('DELETE FROM questions WHERE id=?', q.id);
   res.json({ ok: true });
 }));
+const saveSelection = (examId, ids) => batch([['UPDATE questions SET selected=0, position=0 WHERE exam_id=?', examId], ...ids.map((id, i) => ['UPDATE questions SET selected=1, position=? WHERE id=?', i + 1, id])]);
 // 以完整的入選清單（依出題順序）取代目前選題
 teacher.put('/exams/:id/selection', wrap(async (req, res) => {
   const exam = await draftExam(req);
@@ -230,8 +231,36 @@ teacher.put('/exams/:id/selection', wrap(async (req, res) => {
   if (!Array.isArray(ids) || new Set(ids).size !== ids.length) fail(400, '選題清單格式不正確');
   const own = new Set((await all('SELECT id FROM questions WHERE exam_id=?', exam.id)).map((q) => q.id));
   if (ids.some((i) => !own.has(i))) fail(400, '選題清單含有不存在的題目，請重新整理');
-  await batch([['UPDATE questions SET selected=0, position=0 WHERE exam_id=?', exam.id], ...ids.map((id, i) => ['UPDATE questions SET selected=1, position=? WHERE id=?', i + 1, id])]);
+  await saveSelection(exam.id, ids);
   res.json({ ok: true });
+}));
+// 隨機選題：抽出設定的題數並取代目前選題。內容不完整，或需修正且尚未校對的題目不會被抽到
+export function parseRanges(text) {
+  const out = [];
+  for (const part of str(text ?? '', 500, '題號範圍').normalize('NFKC').replace(/\s*[-~–—至到]\s*/g, '-').split(/[\s,、;]+/).filter(Boolean)) {
+    const m = part.match(/^(\d{1,5})(?:-(\d{1,5}))?$/) || fail(400, `看不懂「${part}」，請輸入題號範圍，例如 1-100, 250-300`);
+    const a = Number(m[1]); const b = Number(m[2] ?? m[1]);
+    if (a > b) fail(400, `範圍「${part}」的起始題號大於結束題號`);
+    out.push([a, b]);
+  }
+  return out.length ? out : fail(400, '請輸入題號範圍，例如 1-100');
+}
+teacher.post('/exams/:id/draw', wrap(async (req, res) => {
+  const exam = await draftExam(req);
+  const { mode, ranges, pdf_id: pdf, reviewed_only: only } = req.body;
+  if (!['random', 'range'].includes(mode)) fail(400, '選題模式不正確');
+  const within = mode === 'range' ? parseRanges(ranges) : null;
+  const pool = (await all('SELECT * FROM questions WHERE exam_id=? ORDER BY pdf_id IS NULL, pdf_id, id', exam.id)).filter((q) =>
+    q.stem.trim() && q.answer && LETTERS.every((k) => q[`opt_${k.toLowerCase()}`].trim())
+    && (q.reviewed || (!only && !JSON.parse(q.issues).some((i) => i.level === 'error')))
+    && (!within || ((!pdf || q.pdf_id === Number(pdf)) && within.some(([a, b]) => q.source_no >= a && q.source_no <= b))));
+  const need = exam.question_count;
+  if (pool.length < need) fail(400, `符合條件的題目只有 ${pool.length} 題，不足 ${need} 題。請放寬條件或修改題數`);
+  const order = new Map(pool.map((q, i) => [q.id, i]));
+  for (let i = 0; i < need; i++) { const j = crypto.randomInt(i, pool.length); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+  const ids = pool.slice(0, need).map((q) => q.id).sort((a, b) => order.get(a) - order.get(b));
+  await saveSelection(exam.id, ids);
+  res.json({ ids, pool: pool.length });
 }));
 
 /* ───────── 發布與管理 ───────── */

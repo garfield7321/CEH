@@ -32,7 +32,20 @@ try {
   pass('上傳 25 題 PDF，擷取 25 題與答案頁，並偵測到 1 題缺選項');
 
   await t.getByRole('link', { name: '校對題目' }).click(); await t.locator('.stage canvas').waitFor(); assert.equal(await t.locator('.qrow').count(), 25);
+  // 三種選題模式
+  const picked = () => t.locator('.qrow').evaluateAll((r) => r.map((x) => Number(x.querySelector('b').textContent.match(/\d+/)[0])));
+  await t.getByRole('button', { name: '隨機選題', exact: true }).click(); await t.getByRole('button', { name: '開始抽題（20 題）' }).click();
+  await t.getByText('已從 24 題中抽出 20 題').waitFor(); await t.getByText('已選 20／20 題').waitFor(); assert.ok(!(await picked()).includes(23), '缺選項的題目不可抽到');
+  await t.getByRole('button', { name: '指定範圍隨機' }).click(); await t.getByRole('button', { name: '重新抽題（20 題）' }).click(); await t.getByText('請輸入題號範圍，例如 1-100').waitFor();
+  await t.fill('#rg', '1-10'); await t.getByRole('button', { name: '重新抽題（20 題）' }).click(); await t.locator('dialog').getByRole('button', { name: '重新抽題' }).click(); await t.getByText(/符合條件的題目只有 10 題，不足 20 題/).waitFor();
+  await t.fill('#rg', '2-22'); await t.getByRole('button', { name: '重新抽題（20 題）' }).click(); await t.locator('dialog').getByRole('button', { name: '重新抽題' }).click(); await t.getByText('已從 21 題中抽出 20 題').waitFor();
+  const nos = await picked(); assert.equal(nos.length, 20); assert.ok(nos.every((x) => x >= 2 && x <= 22)); await t.waitForTimeout(600); await shot(t, '02-指定範圍隨機');
+  await t.setViewportSize({ width: 390, height: 800 }); await noOverflow(t, '選題模式（手機）'); await shot(t, '02-選題模式手機'); await t.setViewportSize({ width: 1440, height: 900 });
+  await t.getByRole('button', { name: '老師選題' }).click(); await t.getByRole('button', { name: /^全部/ }).click();
   const boxes = t.locator('.qrow input[type=checkbox]');
+  for (let i = 0; i < 25; i++) await boxes.nth(i).uncheck();
+  await t.getByText('已選 0／20 題').waitFor();
+  pass('隨機選題、指定範圍隨機選題與老師選題可切換');
   for (let i = 0; i < 19; i++) await boxes.nth(i).check();
   await t.getByText('已選 19／20 題').waitFor();
   await t.getByRole('link', { name: '設定與發布' }).click(); await t.getByRole('button', { name: '發布試卷' }).click();
