@@ -103,25 +103,62 @@ test('匯入中斷後可重新匯入，不必重傳', async () => {
   const d = await wait(); assert.equal(d.pdfs[0].status, 'done'); assert.equal(d.questions.length, 18, '不可重複匯入');
 });
 
-test('隨機選題與指定範圍隨機選題', async () => {
+test('隨機與指定範圍：每位學生各自抽題、作答、計分與統計', async () => {
   const { id } = await T.ok('POST', '/exams', { title: '抽題', question_count: 5 });
-  for (let i = 0; i < 30; i++) await T.ok('POST', `/exams/${id}/questions`, Q(i + 1, 'A', { reviewed: i < 10 }));
+  for (let i = 0; i < 30; i++) await T.ok('POST', `/exams/${id}/questions`, Q(i + 1, 'ABCD'[i % 4], { reviewed: i < 20 }));
   const { run } = await import('../server/db.js');
   const list = async () => (await T.ok('GET', `/exams/${id}`)).questions;
   for (const [i, q] of (await list()).entries()) await run('UPDATE questions SET source_no=?, issues=? WHERE id=?', i + 1, i === 20 ? '[{"level":"error","msg":"x"}]' : '[]', q.id);
   const nos = async () => (await list()).filter((q) => q.selected).sort((a, b) => a.position - b.position).map((q) => q.source_no);
-  const draw = (b) => T.req('POST', `/exams/${id}/draw`, b);
-  const seen = new Set();
-  for (let i = 0; i < 12; i++) { assert.equal((await draw({ mode: 'random' })).data.pool, 29); const n = await nos(); assert.equal(n.length, 5); assert.deepEqual(n, [...n].sort((a, b) => a - b)); n.forEach((x) => seen.add(x)); }
-  assert.ok(seen.size > 10, '每次抽題應不同'); assert.ok(!seen.has(21), '需修正的題目不可抽到');
-  assert.equal((await draw({ mode: 'range', ranges: '３－５， 12 ~ 13、28' })).data.pool, 6);
-  assert.ok((await nos()).every((n) => [3, 4, 5, 12, 13, 28].includes(n)));
-  assert.equal((await draw({ mode: 'random', reviewed_only: true })).data.pool, 10);
-  const before = await nos();
-  for (const b of [{ mode: 'range', ranges: '1-3' }, { mode: 'range', ranges: '' }, { mode: 'range', ranges: 'abc' }, { mode: 'range', ranges: '9-2' }, { mode: 'x' }]) assert.equal((await draw(b)).status, 400, JSON.stringify(b));
-  assert.deepEqual(await nos(), before, '失敗時保留原選題');
+  const pick = (b) => T.req('POST', `/exams/${id}/pick`, b);
+  assert.equal((await pick({ mode: 'random' })).data.pool, 29, '需修正的題目不列入'); assert.ok(!(await nos()).includes(21));
+  assert.equal((await pick({ mode: 'range', ranges: '３－５， 12 ~ 13、28' })).data.pool, 6); assert.deepEqual(await nos(), [3, 4, 5, 12, 13, 28]);
+  for (const b of [{ mode: 'range', ranges: '1-3' }, { mode: 'range', ranges: '' }, { mode: 'range', ranges: 'abc' }, { mode: 'range', ranges: '9-2' }, { mode: 'x' }]) assert.equal((await pick(b)).status, 400, JSON.stringify(b));
+  assert.deepEqual(await nos(), [3, 4, 5, 12, 13, 28], '失敗時保留原範圍');
+  const bad = await T.req('POST', `/exams/${id}/publish`, {}); assert.equal(bad.status, 422); assert.match(bad.data.problems[0].msg, /原題號 28：待校對/);
+  assert.equal((await T.req('PATCH', `/exams/${id}`, { score_mode: 'custom' })).status, 409);
   const other = new Client(); await other.ok('POST', '/auth/register', { username: 'drawer2', name: '李', password: 'password-2' });
-  assert.equal((await other.req('POST', `/exams/${id}/draw`, { mode: 'random' })).status, 404);
+  assert.equal((await other.req('POST', `/exams/${id}/pick`, { mode: 'random' })).status, 404);
+  await pick({ mode: 'manual' }); assert.deepEqual(await nos(), []); assert.equal((await T.ok('GET', `/exams/${id}`)).exam.pick_mode, 'manual');
+  assert.equal((await pick({ mode: 'random', reviewed_only: true })).data.pool, 20);
+  // 範圍縮到不足時不可發布
+  const all20 = (await list()).filter((q) => q.selected).map((q) => q.id);
+  await T.ok('PUT', `/exams/${id}/selection`, { ids: all20.slice(0, 4) }); assert.equal((await T.req('POST', `/exams/${id}/publish`, {})).status, 422);
+  await T.ok('PUT', `/exams/${id}/selection`, { ids: all20 });
+  await T.ok('PATCH', `/exams/${id}`, { answer_release: 'now' });
+  const { code } = await T.ok('POST', `/exams/${id}/publish`, {});
+  const key = new Map((await list()).map((q) => [q.id, q.answer]));
+
+  const st = await Promise.all(Array.from({ length: 8 }, (_, i) => start(code, '301', String(i + 1), `生${i + 1}`)));
+  const sets = st.map(({ s }) => s.questions.map((q) => q.id));
+  for (const x of sets) { assert.equal(x.length, 5); assert.equal(new Set(x).size, 5); assert.ok(x.every((q) => all20.includes(q))); }
+  assert.ok(new Set(sets.map((x) => x.join())).size >= 7, '每位學生的題目應不同');
+  assert.deepEqual((await st[0].c.ok('GET', `/take/${code}`)).questions.map((q) => q.id), sets[0], '重新整理後題目與順序不變');
+  const foreign = all20.find((q) => !sets[0].includes(q));
+  assert.equal((await st[0].c.req('PUT', `/take/${code}/answers/${foreign}`, { choice: 'A', confirmed: true })).status, 404, '不能作答別人的題目');
+  for (const q of sets[0].slice(0, 4)) await st[0].c.ok('PUT', `/take/${code}/answers/${q}`, { choice: key.get(q), confirmed: true });
+  const done = await st[0].c.ok('POST', `/take/${code}/submit`, {});
+  assert.equal(done.result.score, 80); assert.equal(done.result.correct, 4); assert.deepEqual(done.result.questions.map((q) => q.id), sets[0]);
+  // 換裝置後題目不變
+  const R0 = await T.ok('GET', `/exams/${id}/results`); await T.ok('POST', `/attempts/${R0.attempts[1].id}/allow-resume`, {});
+  assert.deepEqual((await start(code, '301', '2', '生2')).s.questions.map((q) => q.id), sets[1]);
+  assert.equal((await T.ok('POST', `/exams/${id}/close`, {})).collected, 7);
+  const R = await T.ok('GET', `/exams/${id}/results`);
+  assert.equal(R.each, true); assert.equal(R.questions.length, new Set(sets.flat()).size);
+  R.attempts.forEach((a, i) => { assert.deepEqual(a.answers.map((x) => x.qid), sets[i]); assert.equal(a.score, i ? 0 : 80); });
+  const csv = (await T.req('GET', `/exams/${id}/results.csv`)).buf.toString().trim().split('\r\n').map((l) => l.split(','));
+  assert.equal(csv.length, 9); assert.ok(csv.every((l) => l.length === 9 + 5 * 4)); assert.equal(csv[1][9], String((await list()).find((q) => q.id === sets[0][0]).source_no)); assert.equal(csv[1][12], '20');
+});
+
+test('舊資料庫啟動時自動補上新欄位，既有試卷維持全班同一份', async () => {
+  const { run, get } = await import('../server/db.js');
+  const { code } = await publish('舊試卷', ['A', 'B']); const { c, s } = await start(code, '1', '1', '甲');
+  await run('ALTER TABLE exams DROP COLUMN pick_mode'); await run('ALTER TABLE attempts DROP COLUMN question_ids');
+  await initDb(); await initDb();
+  assert.equal((await get('SELECT pick_mode FROM exams WHERE code=?', code)).pick_mode, 'manual');
+  assert.deepEqual((await c.ok('GET', `/take/${code}`)).questions.map((q) => q.id), s.questions.map((q) => q.id));
+  await c.ok('PUT', `/take/${code}/answers/${s.questions[0].id}`, { choice: 'A', confirmed: true });
+  assert.equal((await c.ok('POST', `/take/${code}/submit`, {})).result.score, 50);
 });
 
 test('作答、未確認、改答、恢復、計分、重複繳交與 CSV', async () => {

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { all, get, run, batch, now, getBlob } from './db.js';
 import { sha, newToken, cookies, cookieOpts, currentTeacher, tooMany } from './auth.js';
-import { LETTERS, fail, str, wrap, selectedQuestions } from './util.js';
+import { LETTERS, fail, str, wrap, attemptQuestions, sample } from './util.js';
 import { norm } from './parser.js';
 
 export const student = express.Router();
@@ -24,7 +24,7 @@ const answersOpen = (e) => e.answer_release === 'now' || (e.answer_release === '
 async function session(exam, at) {
   const who = { className: at.class_name, seatNo: at.seat_no, name: at.name };
   if (at.submitted_at) return { state: 'submitted', who, result: await resultFor(exam, at) };
-  const qs = await selectedQuestions(exam.id);
+  const qs = await attemptQuestions(at);
   const ans = await all('SELECT question_id, choice, confirmed FROM answers WHERE attempt_id=?', at.id);
   return {
     state: 'active', who, current: Math.min(at.current_index, qs.length - 1), questions: qs.map(publicQuestion),
@@ -37,7 +37,7 @@ async function resultFor(exam, at) {
   if (exam.answer_release === 'at' && !out.showAnswers) out.answersAt = exam.answer_release_at;
   if (out.showScore) Object.assign(out, { score: at.score, total: 100, correct: at.correct_count, count: exam.question_count });
   if (out.showAnswers) {
-    const qs = await selectedQuestions(exam.id);
+    const qs = await attemptQuestions(at);
     const ans = Object.fromEntries((await all('SELECT * FROM answers WHERE attempt_id=?', at.id)).map((a) => [a.question_id, a]));
     out.questions = qs.map((q, i) => ({ ...publicQuestion(q, i), answer: q.answer, choice: ans[q.id]?.choice ?? null, confirmed: !!ans[q.id]?.confirmed, correct: !!ans[q.id]?.is_correct }));
   }
@@ -76,7 +76,9 @@ student.post('/take/:code/start', wrap(async (req, res) => {
     if (!r.rowsAffected) fail(409, '此作答已由其他裝置接續');
     id = dup.id;
   } else {
-    const r = await run('INSERT OR IGNORE INTO attempts(id,exam_id,token_hash,class_name,seat_no,name,started_at) VALUES(?,?,?,?,?,?,?)', id, exam.id, sha(token), cls, seatNo, name, now());
+    const ids = exam.pick_mode === 'manual' ? null
+      : JSON.stringify(sample((await all('SELECT id FROM questions WHERE exam_id=? AND selected=1', exam.id)).map((q) => q.id), exam.question_count));
+    const r = await run('INSERT OR IGNORE INTO attempts(id,exam_id,token_hash,class_name,seat_no,name,started_at,question_ids) VALUES(?,?,?,?,?,?,?,?)', id, exam.id, sha(token), cls, seatNo, name, now(), ids);
     if (!r.rowsAffected) fail(409, '此班級座號剛剛已開始作答');
   }
   res.cookie(attemptCookie(exam.id), token, cookieOpts(req, 30));
@@ -96,6 +98,7 @@ student.put('/take/:code/answers/:qid', wrap(async (req, res) => {
   const at = await needAttempt(req, exam);
   const { choice, confirmed } = req.body;
   if (!LETTERS.includes(choice) || typeof confirmed !== 'boolean') fail(400, '答案格式不正確');
+  if (at.question_ids && !JSON.parse(at.question_ids).includes(Number(req.params.qid))) fail(404, '題目不存在');
   // 「尚未繳交」的條件寫在同一句 SQL，繳交後（含同時送達的請求）一律不再寫入
   const r = await run(`INSERT INTO answers(attempt_id,question_id,choice,confirmed,updated_at)
     SELECT a.id, q.id, ?, ?, ? FROM attempts a JOIN questions q ON q.exam_id=a.exam_id AND q.selected=1
@@ -120,9 +123,11 @@ student.put('/take/:code/position', wrap(async (req, res) => {
 
 // 鎖定、補齊未答、批改、算分在同一個交易內完成；重複執行結果相同，只會有一份成績
 export async function submitAttempt(examId, attemptId) {
+  const own = (await get('SELECT question_ids FROM attempts WHERE id=?', attemptId))?.question_ids;
+  const ids = own ? JSON.parse(own) : [];
   await batch([
     ['UPDATE attempts SET submitted_at=? WHERE id=? AND submitted_at IS NULL', now(), attemptId],
-    ['INSERT OR IGNORE INTO answers(attempt_id,question_id,choice,confirmed) SELECT ?, id, NULL, 0 FROM questions WHERE exam_id=? AND selected=1', attemptId, examId],
+    ['INSERT OR IGNORE INTO answers(attempt_id,question_id,choice,confirmed) SELECT ?, id, NULL, 0 FROM questions WHERE exam_id=? AND selected=1' + (own ? ` AND id IN (${ids.map(() => '?').join(',')})` : ''), attemptId, examId, ...ids],
     ['UPDATE answers SET is_correct = CASE WHEN confirmed=1 AND choice=(SELECT answer FROM questions WHERE id=question_id) THEN 1 ELSE 0 END WHERE attempt_id=?', attemptId],
     ['UPDATE answers SET earned = CASE WHEN is_correct=1 THEN (SELECT points FROM questions WHERE id=question_id) ELSE 0 END WHERE attempt_id=?', attemptId],
     [`UPDATE attempts SET correct_count=(SELECT SUM(is_correct) FROM answers WHERE attempt_id=attempts.id),

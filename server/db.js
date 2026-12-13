@@ -67,6 +67,7 @@ function connectPg() {
     }),
     init: () => write(async (c) => {
       for (const s of SCHEMA) await c.query(pgSchema(s));
+      for (const [t, col, def] of ADDED) await c.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS ${col} ${def}`);
       // Supabase 會把 public 資料表開放給它的 REST API；啟用 RLS 且不設規則，只有本系統（資料表擁有者）能存取
       for (const t of SCHEMA.map((s) => s.match(/^CREATE TABLE IF NOT EXISTS (\w+)/)?.[1]).filter(Boolean)) await c.query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
       await c.query('CREATE UNIQUE INDEX IF NOT EXISTS teachers_username ON teachers(lower(username))');
@@ -122,11 +123,16 @@ const SCHEMA = [
     PRIMARY KEY(attempt_id, question_id))`,
 ];
 
+// 舊資料庫升級用的新增欄位。pick_mode：manual 全班同一份；random／range 每位學生各自抽題
+// question_ids：該生抽到的題目（依出題順序的 JSON 陣列），全班同一份時為 NULL
+const ADDED = [['exams', 'pick_mode', `TEXT NOT NULL DEFAULT 'manual'`], ['attempts', 'question_ids', 'TEXT']];
+
 export async function initDb() {
   if (PG_URL) await client.init();
   else {
     if (!isCloud) await client.execute('PRAGMA journal_mode=WAL');
     await client.batch(SCHEMA, 'write');
+    for (const [t, c, def] of ADDED) if (!(await all(`SELECT name FROM pragma_table_info('${t}')`)).some((x) => x.name === c)) await client.execute(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`);
   }
   // 伺服器中途重啟時，未完成的匯入無法續跑
   await client.execute(`UPDATE pdfs SET status='error', message='伺服器重新啟動，匯入中斷，請按「重新匯入」' WHERE status='processing'`);

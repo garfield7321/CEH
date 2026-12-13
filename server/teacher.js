@@ -60,14 +60,16 @@ const outQ = (q) => ({ ...q, issues: JSON.parse(q.issues), reviewed: !!q.reviewe
 export function publishProblems(exam, qs) {
   const sel = qs.filter((q) => q.selected).sort((a, b) => a.position - b.position || a.id - b.id);
   const out = [];
+  const each = exam.pick_mode !== 'manual';
   const diff = exam.question_count - sel.length;
-  if (diff) out.push({ msg: `已選 ${sel.length} 題，與設定的 ${exam.question_count} 題不符，${diff > 0 ? `還差 ${diff} 題` : `多了 ${-diff} 題`}` });
+  if (each && diff > 0) out.push({ msg: `抽題範圍只有 ${sel.length} 題，不足每人 ${exam.question_count} 題` });
+  else if (!each && diff) out.push({ msg: `已選 ${sel.length} 題，與設定的 ${exam.question_count} 題不符，${diff > 0 ? `還差 ${diff} 題` : `多了 ${-diff} 題`}` });
   sel.forEach((q, i) => {
     const miss = LETTERS.filter((k) => !q[`opt_${k.toLowerCase()}`].trim());
     const why = [!q.stem.trim() && '題幹空白', miss.length && `缺少選項 ${miss.join('、')}`, !q.answer && '未設定正確答案', !q.reviewed && '待校對'].filter(Boolean);
-    if (why.length) out.push({ id: q.id, msg: `第 ${i + 1} 題：${why.join('、')}` });
+    if (why.length) out.push({ id: q.id, msg: `${each ? (q.source_no ? `原題號 ${q.source_no}` : '自建題') : `第 ${i + 1} 題`}：${why.join('、')}` });
   });
-  if (exam.score_mode === 'custom' && sel.length) {
+  if (!each && exam.score_mode === 'custom' && sel.length) {
     const sum = Math.round(sel.reduce((s, q) => s + q.points, 0) * 100) / 100;
     if (sum !== 100) out.push({ msg: `自訂配分合計須為 100 分，目前為 ${sum} 分` });
     if (sel.some((q) => !(q.points > 0))) out.push({ msg: '每題配分須大於 0' });
@@ -98,6 +100,7 @@ teacher.patch('/exams/:id', wrap(async (req, res) => {
   if ('question_count' in b || 'score_mode' in b) {
     if (exam.status !== 'draft') fail(409, '試卷已發布，題數與配分已鎖定');
     if ('question_count' in b) set.question_count = count(b.question_count);
+    if (b.score_mode === 'custom' && exam.pick_mode !== 'manual') fail(409, '每位學生題目不同時，各題須等權計分');
     if ('score_mode' in b) set.score_mode = ['equal', 'custom'].includes(b.score_mode) ? b.score_mode : fail(400, '配分方式不正確');
   }
   if ('show_score' in b) set.show_score = b.show_score ? 1 : 0;
@@ -223,7 +226,15 @@ teacher.delete('/questions/:id', wrap(async (req, res) => {
   await run('DELETE FROM questions WHERE id=?', q.id);
   res.json({ ok: true });
 }));
-const saveSelection = (examId, ids) => batch([['UPDATE questions SET selected=0, position=0 WHERE exam_id=?', examId], ...ids.map((id, i) => ['UPDATE questions SET selected=1, position=? WHERE id=?', i + 1, id])]);
+// 題庫可能有數百題，合併成少數幾句 SQL（編號皆為已驗證的整數）
+function saveSelection(examId, ids, ...more) {
+  const stmts = [['UPDATE questions SET selected=0, position=0 WHERE exam_id=?', examId]];
+  for (let i = 0; i < ids.length; i += 400) {
+    const part = ids.slice(i, i + 400).map(Number);
+    stmts.push([`UPDATE questions SET selected=1, position=CASE id ${part.map((id, k) => `WHEN ${id} THEN ${i + k + 1}`).join(' ')} END WHERE exam_id=? AND id IN (${part.join(',')})`, examId]);
+  }
+  return batch([...stmts, ...more]);
+}
 // 以完整的入選清單（依出題順序）取代目前選題
 teacher.put('/exams/:id/selection', wrap(async (req, res) => {
   const exam = await draftExam(req);
@@ -234,7 +245,7 @@ teacher.put('/exams/:id/selection', wrap(async (req, res) => {
   await saveSelection(exam.id, ids);
   res.json({ ok: true });
 }));
-// 隨機選題：抽出設定的題數並取代目前選題。內容不完整，或需修正且尚未校對的題目不會被抽到
+// 選題模式。隨機與指定範圍：把符合條件的題目設為抽題範圍，學生開始作答時各自抽題。內容不完整，或需修正且尚未校對的題目不會被抽到
 export function parseRanges(text) {
   const out = [];
   for (const part of str(text ?? '', 500, '題號範圍').normalize('NFKC').replace(/\s*[-~–—至到]\s*/g, '-').split(/[\s,、;]+/).filter(Boolean)) {
@@ -245,22 +256,24 @@ export function parseRanges(text) {
   }
   return out.length ? out : fail(400, '請輸入題號範圍，例如 1-100');
 }
-teacher.post('/exams/:id/draw', wrap(async (req, res) => {
+teacher.post('/exams/:id/pick', wrap(async (req, res) => {
   const exam = await draftExam(req);
   const { mode, ranges, pdf_id: pdf, reviewed_only: only } = req.body;
-  if (!['random', 'range'].includes(mode)) fail(400, '選題模式不正確');
+  if (!['manual', 'random', 'range'].includes(mode)) fail(400, '選題模式不正確');
+  const set = [`UPDATE exams SET pick_mode=?, score_mode=CASE WHEN ?='manual' THEN score_mode ELSE 'equal' END WHERE id=? AND status='draft'`, mode, mode, exam.id];
+  if (mode === 'manual') { // 改回全班同一份，清空選題由老師重新勾選
+    if (exam.pick_mode !== 'manual') await saveSelection(exam.id, [], set);
+    return res.json({ pool: 0 });
+  }
   const within = mode === 'range' ? parseRanges(ranges) : null;
   const pool = (await all('SELECT * FROM questions WHERE exam_id=? ORDER BY pdf_id IS NULL, pdf_id, id', exam.id)).filter((q) =>
     q.stem.trim() && q.answer && LETTERS.every((k) => q[`opt_${k.toLowerCase()}`].trim())
     && (q.reviewed || (!only && !JSON.parse(q.issues).some((i) => i.level === 'error')))
     && (!within || ((!pdf || q.pdf_id === Number(pdf)) && within.some(([a, b]) => q.source_no >= a && q.source_no <= b))));
   const need = exam.question_count;
-  if (pool.length < need) fail(400, `符合條件的題目只有 ${pool.length} 題，不足 ${need} 題。請放寬條件或修改題數`);
-  const order = new Map(pool.map((q, i) => [q.id, i]));
-  for (let i = 0; i < need; i++) { const j = crypto.randomInt(i, pool.length); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-  const ids = pool.slice(0, need).map((q) => q.id).sort((a, b) => order.get(a) - order.get(b));
-  await saveSelection(exam.id, ids);
-  res.json({ ids, pool: pool.length });
+  if (pool.length < need) fail(400, `符合條件的題目只有 ${pool.length} 題，不足每人 ${need} 題。請放寬條件或修改題數`);
+  await saveSelection(exam.id, pool.map((q) => q.id), set);
+  res.json({ pool: pool.length });
 }));
 
 /* ───────── 發布與管理 ───────── */
@@ -276,8 +289,9 @@ teacher.post('/exams/:id/publish', wrap(async (req, res) => {
     if (!(await get('SELECT 1 x FROM exams WHERE code=?', c))) code = c;
   }
   // 條件併入 SQL，避免檢查後、發布前題目又被改動
-  const stmts = [[`UPDATE exams SET status='published', code=?, published_at=? WHERE id=? AND status='draft' AND question_count=
-    (SELECT COUNT(*) FROM questions WHERE exam_id=exams.id AND selected=1 AND reviewed=1 AND answer IS NOT NULL)`, code, now(), exam.id]];
+  const stmts = [[`UPDATE exams SET status='published', code=?, published_at=? WHERE id=? AND status='draft' 
+    AND NOT EXISTS(SELECT 1 FROM questions WHERE exam_id=exams.id AND selected=1 AND (reviewed=0 OR answer IS NULL))
+    AND (SELECT COUNT(*) FROM questions WHERE exam_id=exams.id AND selected=1) BETWEEN question_count AND CASE WHEN pick_mode='manual' THEN question_count ELSE 1000000 END`, code, now(), exam.id]];
   if (exam.score_mode === 'equal') stmts.push(['UPDATE questions SET points=? WHERE exam_id=? AND selected=1', 100 / exam.question_count, exam.id]);
   const [r] = await batch(stmts);
   if (!r.rowsAffected) fail(409, '題目剛剛有變動，請重新整理後再發布');
@@ -312,17 +326,21 @@ teacher.get('/exams/:id/qr.svg', wrap(async (req, res) => {
 
 /* ───────── 成績 ───────── */
 async function results(exam) {
-  const qs = await selectedQuestions(exam.id);
-  const ats = await all('SELECT id,class_name,seat_no,name,started_at,submitted_at,correct_count,score,allow_resume FROM attempts WHERE exam_id=?', exam.id);
+  const each = exam.pick_mode !== 'manual';
+  let qs = await selectedQuestions(exam.id);
+  const ats = await all('SELECT id,question_ids,class_name,seat_no,name,started_at,submitted_at,correct_count,score,allow_resume FROM attempts WHERE exam_id=?', exam.id);
   const by = {};
   for (const a of await all('SELECT * FROM answers WHERE attempt_id IN (SELECT id FROM attempts WHERE exam_id=?)', exam.id)) (by[a.attempt_id] ??= {})[a.question_id] = a;
   const cmp = (a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true });
   ats.sort((a, b) => cmp(a.class_name, b.class_name) || cmp(a.seat_no, b.seat_no));
+  const own = ats.map((a) => (a.question_ids ? JSON.parse(a.question_ids) : null));
+  if (each) { const used = new Set(own.flat()); qs = qs.filter((q) => used.has(q.id)); } // 只回傳有學生抽到的題目
   return {
-    questions: qs.map((q, i) => ({ id: q.id, no: i + 1, answer: q.answer, points: q.points, stem: q.stem })),
-    attempts: ats.map((a) => ({
+    each, count: exam.question_count,
+    questions: qs.map((q, i) => ({ id: q.id, no: each ? null : i + 1, source_no: q.source_no, answer: q.answer, points: q.points, stem: each ? q.stem.slice(0, 80) : q.stem })),
+    attempts: ats.map(({ question_ids, ...a }, n) => ({
       ...a, allow_resume: !!a.allow_resume,
-      answers: qs.map((q) => { const x = by[a.id]?.[q.id]; return { choice: x?.choice ?? null, confirmed: !!x?.confirmed, correct: !!x?.is_correct, earned: x?.earned ?? 0 }; }),
+      answers: (own[n] || qs.map((q) => q.id)).map((qid) => { const x = by[a.id]?.[qid]; return { qid, choice: x?.choice ?? null, confirmed: !!x?.confirmed, correct: !!x?.is_correct, earned: x?.earned ?? 0 }; }),
     })),
   };
 }
@@ -337,12 +355,18 @@ const cell = (v) => {
 };
 teacher.get('/exams/:id/results.csv', wrap(async (req, res) => {
   const exam = await ownExam(req);
-  const { questions: qs, attempts } = await results(exam);
-  const rows = [
+  const { each, questions: qs, attempts } = await results(exam);
+  const m = new Map(qs.map((q) => [q.id, q]));
+  const said = (x) => (x.choice ? (x.confirmed ? x.choice : `${x.choice}（未確認）`) : '未作答');
+  const rows = each ? [
+    ['班級', '座號', '姓名', '狀態', '總分', '滿分', '答對題數', '開始時間', '繳交時間', ...Array.from({ length: exam.question_count }, (_, i) => ['原題號', '作答', '正確答案', '得分'].map((t) => `第${i + 1}題${t}`)).flat()],
+    ...attempts.map((a) => [a.class_name, a.seat_no, a.name, a.submitted_at ? '已繳交' : '作答中', a.score ?? '', 100, a.correct_count ?? '', tw(a.started_at), tw(a.submitted_at),
+      ...a.answers.flatMap((x) => [m.get(x.qid)?.source_no ?? '自建題', said(x), m.get(x.qid)?.answer ?? '', a.submitted_at ? round2(x.earned) : ''])]),
+  ] : [
     ['班級', '座號', '姓名', '狀態', '總分', '滿分', '答對題數', '開始時間', '繳交時間', ...qs.flatMap((q) => [`第${q.no}題作答`, `第${q.no}題得分`])],
     ['', '', '（正確答案／配分）', '', '', '', '', '', '', ...qs.flatMap((q) => [q.answer, round2(q.points)])],
     ...attempts.map((a) => [a.class_name, a.seat_no, a.name, a.submitted_at ? '已繳交' : '作答中', a.score ?? '', 100, a.correct_count ?? '', tw(a.started_at), tw(a.submitted_at),
-      ...a.answers.flatMap((x) => [x.choice ? (x.confirmed ? x.choice : `${x.choice}（未確認）`) : '未作答', a.submitted_at ? round2(x.earned) : ''])]),
+      ...a.answers.flatMap((x) => [said(x), a.submitted_at ? round2(x.earned) : ''])]),
   ];
   res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="results.csv"; filename*=UTF-8''${encodeURIComponent(`${exam.title}_成績.csv`)}` })
     .send(`﻿${rows.map((r) => r.map(cell).join(',')).join('\r\n')}\r\n`);

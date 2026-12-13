@@ -34,17 +34,18 @@ try {
   await t.getByRole('link', { name: '校對題目' }).click(); await t.locator('.stage canvas').waitFor(); assert.equal(await t.locator('.qrow').count(), 25);
   // 三種選題模式
   const picked = () => t.locator('.qrow').evaluateAll((r) => r.map((x) => Number(x.querySelector('b').textContent.match(/\d+/)[0])));
-  await t.getByRole('button', { name: '隨機選題', exact: true }).click(); await t.getByRole('button', { name: '開始抽題（20 題）' }).click();
-  await t.getByText('已從 24 題中抽出 20 題').waitFor(); await t.getByText('已選 20／20 題').waitFor(); assert.ok(!(await picked()).includes(23), '缺選項的題目不可抽到');
-  await t.getByRole('button', { name: '指定範圍隨機' }).click(); await t.getByRole('button', { name: '重新抽題（20 題）' }).click(); await t.getByText('請輸入題號範圍，例如 1-100').waitFor();
-  await t.fill('#rg', '1-10'); await t.getByRole('button', { name: '重新抽題（20 題）' }).click(); await t.locator('dialog').getByRole('button', { name: '重新抽題' }).click(); await t.getByText(/符合條件的題目只有 10 題，不足 20 題/).waitFor();
-  await t.fill('#rg', '2-22'); await t.getByRole('button', { name: '重新抽題（20 題）' }).click(); await t.locator('dialog').getByRole('button', { name: '重新抽題' }).click(); await t.getByText('已從 21 題中抽出 20 題').waitFor();
-  const nos = await picked(); assert.equal(nos.length, 20); assert.ok(nos.every((x) => x >= 2 && x <= 22)); await t.waitForTimeout(600); await shot(t, '02-指定範圍隨機');
+  await t.getByRole('button', { name: '隨機選題', exact: true }).click(); await t.getByRole('button', { name: '套用隨機選題' }).click();
+  await t.getByText('已設定：每位學生從 24 題中隨機抽 20 題').waitFor(); assert.ok(!(await picked()).includes(23), '缺選項的題目不可列入');
+  await t.getByRole('button', { name: '指定範圍隨機' }).click(); await t.getByRole('button', { name: '套用指定範圍隨機' }).click(); await t.getByText('請輸入題號範圍，例如 1-100').waitFor();
+  const apply = async () => { await t.getByRole('button', { name: '套用指定範圍隨機' }).click(); await t.locator('dialog').getByRole('button', { name: '套用' }).click(); };
+  await t.fill('#rg', '1-10'); await apply(); await t.getByText(/符合條件的題目只有 10 題，不足每人 20 題/).waitFor();
+  await t.fill('#rg', '2-22'); await apply(); await t.getByText('已設定：每位學生從 21 題中隨機抽 20 題').waitFor(); await t.getByText('從 21 題中每人隨機 20 題').waitFor();
+  const nos = await picked(); assert.equal(nos.length, 21); assert.ok(nos.every((x) => x >= 2 && x <= 22)); await t.waitForTimeout(600); await shot(t, '02-指定範圍隨機');
   await t.setViewportSize({ width: 390, height: 800 }); await noOverflow(t, '選題模式（手機）'); await shot(t, '02-選題模式手機'); await t.setViewportSize({ width: 1440, height: 900 });
-  await t.getByRole('button', { name: '老師選題' }).click(); await t.getByRole('button', { name: /^全部/ }).click();
+  await t.getByRole('link', { name: '排序與配分' }).click(); await t.getByText('每位學生的題目與順序都不同').waitFor(); await t.getByRole('link', { name: '更改選題模式' }).click();
+  await t.getByRole('button', { name: '老師選題', exact: true }).click(); await t.getByRole('button', { name: '改用老師選題' }).click(); await t.locator('dialog').getByRole('button', { name: '套用' }).click(); await t.getByText('已選 0／20 題').waitFor();
+  await t.getByRole('button', { name: /^全部/ }).click();
   const boxes = t.locator('.qrow input[type=checkbox]');
-  for (let i = 0; i < 25; i++) await boxes.nth(i).uncheck();
-  await t.getByText('已選 0／20 題').waitFor();
   pass('隨機選題、指定範圍隨機選題與老師選題可切換');
   for (let i = 0; i < 19; i++) await boxes.nth(i).check();
   await t.getByText('已選 19／20 題').waitFor();
@@ -136,6 +137,25 @@ try {
   await s.goto(`${URL_}/t/${code2}`); await s.fill('#className', '201'); await s.fill('#seatNo', '5'); await s.fill('#name', '陳同學'); await btn('開始作答').click(); await prog(1, 0, 1);
   assert.ok(await btn('上一題').isDisabled()); assert.ok(await btn('繳交').isVisible()); assert.ok(await btn('確定').isVisible()); assert.ok(await s.locator('.stem .katex').count()); await pick('C'); await btn('確定').click(); await s.getByText('答案已確認').waitFor(); await shot(s, '21-單題試卷'); await btn('繳交').click(); await s.locator('dialog').getByRole('button', { name: '確認繳交' }).click(); await s.getByText('已完成繳交').waitFor(); assert.match(await s.locator('.score').textContent(), /^100／100/);
   pass('單題試卷直接顯示「確定」「繳交」並停用「上一題」，可正常繳交得 100 分');
+
+  /* ── 每位學生題目不同 ── */
+  await t.getByRole('link', { name: '題本線上作答' }).click(); await t.getByRole('button', { name: '建立試卷' }).click(); await t.fill('#nt', '隨機測驗'); await t.fill('#nc', '3'); await t.locator('dialog').getByRole('button', { name: '建立試卷' }).click(); await t.getByRole('button', { name: '不使用 PDF，手動新增題目' }).waitFor();
+  await t.evaluate(async () => { const id = location.hash.match(/\d+/)[0]; for (let i = 1; i <= 12; i++) await fetch(`/api/exams/${id}/questions`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'quiz' }, body: JSON.stringify({ stem: `隨機題 ${i}`, opt_a: '甲', opt_b: '乙', opt_c: '丙', opt_d: '丁', answer: 'A', reviewed: true }) }); });
+  await t.reload(); await t.getByRole('link', { name: '校對與選題' }).click(); await t.getByRole('button', { name: '隨機選題', exact: true }).click(); await t.getByRole('button', { name: '套用隨機選題' }).click(); await t.getByText('從 12 題中每人隨機 3 題').waitFor();
+  await t.getByRole('button', { name: '學生視角預覽' }).click(); await t.locator('dialog').getByText('第 1／3 題｜已確認 0 題').waitFor(); await t.getByRole('button', { name: '關閉預覽' }).click();
+  await t.getByRole('link', { name: '設定與發布' }).click(); await t.getByText(/每位學生會隨機抽 3 題，可以發布/).waitFor(); await t.getByRole('button', { name: '發布試卷' }).click(); const code3 = (await t.locator('.bigcode').textContent()).trim();
+  const seen = [];
+  for (let k = 1; k <= 3; k++) {
+    const p = await open(phone); await p.goto(`${URL_}/t/${code3}`); await p.fill('#className', '301'); await p.fill('#seatNo', String(k)); await p.fill('#name', `同學${k}`); await p.getByRole('button', { name: '開始作答' }).click();
+    const mine = [];
+    for (let i = 1; i <= 3; i++) { await p.getByText(`第 ${i}／3 題｜`).waitFor(); mine.push(await p.locator('.stem').textContent()); await p.getByRole('radio').first().check({ force: true }); await p.getByRole('button', { name: '確定', exact: true }).click(); await p.getByText('答案已確認').waitFor(); if (i < 3) await p.getByRole('button', { name: '下一題' }).click(); }
+    await p.reload(); await p.getByText('第 3／3 題｜已確認 3 題').waitFor(); assert.equal(await p.locator('.stem').textContent(), mine[2], '重新整理後題目不變');
+    await p.getByRole('button', { name: '繳交', exact: true }).click(); await p.locator('dialog').getByRole('button', { name: '確認繳交' }).click(); await p.getByText('已完成繳交').waitFor(); assert.match(await p.locator('.score').textContent(), /^100／100/);
+    assert.equal(new Set(mine).size, 3); seen.push(mine.join('|')); await p.context().close();
+  }
+  assert.ok(new Set(seen).size > 1, '不同學生的題目應不同');
+  await t.getByRole('link', { name: '作答與成績' }).click(); await t.getByText('已繳交 3 人').waitFor(); await shot(t, '22-各自抽題成績'); await t.getByRole('button', { name: '同學1' }).click(); await t.locator('dialog').getByText('原題號').waitFor(); await shot(t, '23-各自抽題明細'); await t.locator('dialog').getByRole('button', { name: '關閉' }).click();
+  pass('隨機模式下每位學生題目不同，重新整理不變，計分與成績統計正確');
 
   /* ── 教師端手機版 ── */
   const m = await open({ ...phone, storageState: await t.context().storageState() }); await m.goto(`${URL_}/teacher`); await m.getByText('我的試卷').first().waitFor(); await shot(m, '30-教師手機'); await noOverflow(m, '教師手機列表'); await m.getByRole('link', { name: /資訊科技/ }).click(); await m.locator('.bigcode').waitFor(); await noOverflow(m, '教師手機測驗頁');

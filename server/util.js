@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import os from 'node:os';
 import { all } from './db.js';
 
@@ -19,3 +20,16 @@ export function lanUrls(port) {
     .sort((x, y) => x.v - y.v).map((x) => `http://${x.a}:${port}`);
 }
 export const selectedQuestions = (examId) => all('SELECT * FROM questions WHERE exam_id=? AND selected=1 ORDER BY position, id', examId);
+// 該份作答的題目與順序：各自抽題時依作答紀錄，否則全班相同
+export async function attemptQuestions(at) {
+  if (!at.question_ids) return selectedQuestions(at.exam_id);
+  const ids = JSON.parse(at.question_ids);
+  const qs = await all(`SELECT * FROM questions WHERE exam_id=? AND id IN (${ids.map(() => '?').join(',')})`, at.exam_id, ...ids);
+  const by = new Map(qs.map((q) => [q.id, q]));
+  return ids.map((id) => by.get(id)).filter(Boolean);
+}
+export function sample(list, n) {
+  const a = [...list];
+  for (let i = 0; i < Math.min(n, a.length); i++) { const j = crypto.randomInt(i, a.length); [a[i], a[j]] = [a[j], a[i]]; }
+  return a.slice(0, n);
+}

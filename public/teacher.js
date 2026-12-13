@@ -56,7 +56,7 @@ async function listView() {
     h('div.row.between', h('h1', '我的試卷'), h('button.btn.primary', { onclick: createExam }, '建立試卷')),
     exams.length ? h('ul.exams', exams.map((e) => h('li', h('a', { href: `#/exam/${e.id}` },
       h('span.tag', { class: e.status }, STATUS[e.status]), h('strong', e.title),
-      h('span.meta', e.status === 'draft' ? `已選 ${e.selected_count}／${e.question_count} 題` : `${e.question_count} 題，代碼 ${e.code}，已繳交 ${e.submitted_count}／${e.attempt_count} 人`)),
+      h('span.meta', e.status === 'draft' ? (e.pick_mode === 'manual' ? `已選 ${e.selected_count}／${e.question_count} 題` : `從 ${e.selected_count} 題中每人隨機 ${e.question_count} 題`) : `${e.question_count} 題，代碼 ${e.code}，已繳交 ${e.submitted_count}／${e.attempt_count} 人`)),
     h('button.btn.small.ghost', { 'aria-label': `刪除 ${e.title}`, onclick: guard(async () => {
       if (!await confirmBox('刪除試卷', `「${e.title}」的題目、PDF 與 ${e.attempt_count} 筆作答紀錄都會刪除，無法復原。`, '刪除試卷', true)) return;
       await api('DELETE', `/exams/${e.id}`); listView();
@@ -87,9 +87,10 @@ async function examView(id, tab) {
   const byId = () => new Map(S.questions.map((q) => [q.id, q]));
 
   const counter = h('span.counter');
+  const each = () => E().pick_mode !== 'manual'; // 每位學生各自抽題
   const paintCounter = () => {
-    counter.textContent = `已選 ${sel.length}／${E().question_count} 題`;
-    counter.className = `counter ${sel.length === E().question_count ? 'ok' : 'warn'}`;
+    counter.textContent = each() ? `從 ${sel.length} 題中每人隨機 ${E().question_count} 題` : `已選 ${sel.length}／${E().question_count} 題`;
+    counter.className = `counter ${(each() ? sel.length >= E().question_count : sel.length === E().question_count) ? 'ok' : 'warn'}`;
   };
   let saving = Promise.resolve();
   const saveSel = () => { paintCounter(); saving = saving.then(() => api('PUT', `/exams/${id}/selection`, { ids: sel })).catch((e) => toast(e.message, true)); return saving; };
@@ -120,8 +121,9 @@ async function examView(id, tab) {
     await leave(); await reload();
     if (!sel.length) return toast('尚未選題，無法預覽', true);
     const m = byId(); const box = h('div');
-    const d = dialog([h('div.row.between.preview-bar', h('strong', '學生視角預覽'), h('span.meta', '作答不會被儲存'), h('button.btn.small', { onclick: () => d.close() }, '關閉預覽')), box], { wide: true });
-    const questions = sel.map((i, n) => { const q = m.get(i); return { id: q.id, no: n + 1, stem: q.stem, options: LETTERS.map((k) => q[`opt_${k.toLowerCase()}`]) }; });
+    const d = dialog([h('div.row.between.preview-bar', h('strong', '學生視角預覽'), h('span.meta', each() ? '隨機抽題範例，作答不會被儲存' : '作答不會被儲存'), h('button.btn.small', { onclick: () => d.close() }, '關閉預覽')), box], { wide: true });
+    const show = each() ? sel.map((i) => [Math.random(), i]).sort((a, b) => a[0] - b[0]).slice(0, E().question_count).map((x) => x[1]) : sel;
+    const questions = show.map((i, n) => { const q = m.get(i); return { id: q.id, no: n + 1, stem: q.stem, options: LETTERS.map((k) => q[`opt_${k.toLowerCase()}`]) }; });
     const ok = async () => {};
     mountQuiz(box, { title: E().title, who: '預覽', questions, answers: {}, adapter: { saveAnswer: ok, savePosition: ok, submit: async () => { box.replaceChildren(h('div.empty', h('p', '預覽結束。正式測驗時，學生會在這裡看到繳交結果。'))); } } });
   }
@@ -189,30 +191,32 @@ async function examView(id, tab) {
     const shown = () => { const k = search.value.trim().toLowerCase(); return S.questions.filter((q) => tests[filter](q) && (!k || String(q.source_no) === k || FIELDS.some((f) => q[f].toLowerCase().includes(k)))); };
     /* 選題模式 */
     const MODES = { manual: '老師選題', random: '隨機選題', range: '指定範圍隨機' };
-    let mode = localStorage.getItem(`mode${id}`); if (!MODES[mode]) mode = 'manual';
+    let mode = E().pick_mode;
     const ranges = h('input', { id: 'rg', placeholder: '例如 1-100, 250-300', autocomplete: 'off', value: localStorage.getItem(`range${id}`) || '' });
     const books = S.pdfs.filter((p) => S.questions.some((q) => q.pdf_id === p.id));
     const book = h('select', { 'aria-label': '題本' }, h('option', { value: '' }, '所有題本'), books.map((p) => h('option', { value: String(p.id) }, p.filename)));
     const only = h('input', { type: 'checkbox' });
     const modeBox = h('div.modes');
-    const drawRandom = guard(async () => {
+    const apply = guard(async () => {
       if (mode === 'range' && !ranges.value.trim()) { ranges.focus(); return toast('請輸入題號範圍，例如 1-100', true); }
-      if (sel.length && !await confirmBox('重新抽題', `目前已選的 ${sel.length} 題會換成新抽出的 ${E().question_count} 題。已校對的內容會保留。`, '重新抽題')) return;
+      if (sel.length && !await confirmBox(mode === 'manual' ? '改用老師選題' : '套用抽題範圍', mode === 'manual' ? '會改成全班同一份題目，並清空目前的抽題範圍，由您重新勾選。已校對的內容會保留。' : `目前選取的 ${sel.length} 題會換成新的抽題範圍。已校對的內容會保留。`, '套用')) return;
       await flush(); await saving;
-      const r = await api('POST', `/exams/${id}/draw`, { mode, ranges: ranges.value, pdf_id: Number(book.value) || null, reviewed_only: only.checked });
+      const r = await api('POST', `/exams/${id}/pick`, { mode, ranges: ranges.value, pdf_id: Number(book.value) || null, reviewed_only: only.checked });
       localStorage.setItem(`range${id}`, ranges.value);
       await reload(); search.value = '';
-      filter = S.questions.some(tests.seltodo) ? 'seltodo' : 'sel';
-      drawModes(); drawList(); await open(shown()[0].id, true);
-      toast(`已從 ${r.pool} 題中抽出 ${r.ids.length} 題`);
+      filter = mode === 'manual' ? 'all' : S.questions.some(tests.seltodo) ? 'seltodo' : 'sel';
+      drawModes(); drawList(); await open(shown()[0]?.id, true);
+      toast(mode === 'manual' ? '已改為全班同一份題目，請勾選題目' : `已設定：每位學生從 ${r.pool} 題中隨機抽 ${E().question_count} 題`);
     });
     function drawModes() {
-      modeBox.replaceChildren(h('div.seg', { role: 'group', 'aria-label': '選題模式' }, Object.entries(MODES).map(([k, v]) => h('button', { type: 'button', 'aria-pressed': String(k === mode), onclick: () => { mode = k; localStorage.setItem(`mode${id}`, k); drawModes(); } }, v))),
-        ...(mode === 'manual' ? [h('p.meta', '在下方清單勾選要用的題目。')] : [
+      const on = mode === E().pick_mode; const n = E().question_count;
+      modeBox.replaceChildren(h('div.seg', { role: 'group', 'aria-label': '選題模式' }, Object.entries(MODES).map(([k, v]) => h('button', { type: 'button', 'aria-pressed': String(k === mode), onclick: () => { mode = k; drawModes(); } }, v))),
+        ...(mode === 'manual' ? [h('p.meta', on ? '全班同一份題目。在下方清單勾選要用的題目。' : '全班同一份題目，由您勾選。'), ...(on ? [] : [h('button.btn.small.primary', { type: 'button', onclick: apply }, '改用老師選題')])] : [
+          h('p.meta', `每位學生開始作答時，各自隨機抽 ${n} 題，題目與順序都不同。`),
           ...(mode === 'range' ? [h('label', { for: 'rg' }, '題號範圍'), ranges, ...(books.length > 1 ? [book] : [])] : []),
-          h('label.check', only, '只抽已校對的題目'),
-          h('button.btn.small.primary', { type: 'button', onclick: drawRandom }, `${sel.length ? '重新抽題' : '開始抽題'}（${E().question_count} 題）`),
-          h('p.meta', '抽出後仍可在清單勾選增減。內容需修正的題目不會被抽到。')]));
+          h('label.check', only, '只用已校對的題目'),
+          h('button.btn.small.primary', { type: 'button', onclick: apply }, on ? '重新套用' : mode === 'range' ? '套用指定範圍隨機' : '套用隨機選題'),
+          h('p.meta', on ? '已套用。下方打勾的題目都可能被抽到，不想用的可取消勾選。' : '尚未套用。內容需修正的題目不會列入。')]));
     }
     function drawList() {
       filters.replaceChildren(...Object.entries(names).map(([k, v]) => h('button', { type: 'button', 'aria-pressed': String(k === filter), onclick: () => { filter = k; drawList(); } }, `${v} ${S.questions.filter(tests[k]).length}`)));
@@ -302,6 +306,7 @@ async function examView(id, tab) {
 
   /* 排序與配分 */
   async function orderTab() {
+    if (each()) return void body.replaceChildren(h('main.page', h('section.panel', h('h2', '每位學生的題目與順序都不同'), h('p', `學生開始作答時，系統會從 ${sel.length} 題中隨機抽出 ${E().question_count} 題並打亂順序，各題等權計分，滿分 100 分，所以不需要排序與配分。`), h('a.btn', { href: `#/exam/${id}/edit` }, '更改選題模式'))));
     const list = h('ol.order'); const sum = h('span.meta'); const m = byId(); let drag = null;
     const custom = () => E().score_mode === 'custom';
     const move = (from, to) => { if (to < 0 || to >= sel.length || from === to) return; sel.splice(to, 0, sel.splice(from, 1)[0]); draw(); saveSel(); };
@@ -359,8 +364,8 @@ async function examView(id, tab) {
       }
     }) }, '發布試卷');
     body.replaceChildren(h('main.page.narrow', settingsForm(), h('section.panel', h('h2', '發布檢查'),
-      ps.length ? [h('p.warn-text', '以下項目完成後才能發布：'), h('ul.problems', ps.map((p) => h('li', p.msg, p.id && h('a', { href: `#/exam/${id}/edit`, onclick: () => sessionStorage.setItem(`q${id}`, p.id) }, '前往修正'))))]
-        : h('p.ok-text', `${sel.length} 題皆已校對，可以發布。`),
+      ps.length ? [h('p.warn-text', '以下項目完成後才能發布：'), h('ul.problems', [...ps.slice(0, 100), ...(ps.length > 100 ? [{ msg: `另有 ${ps.length - 100} 項，請到「校對與選題」的「已選待校對」處理` }] : [])].map((p) => h('li', p.msg, p.id && h('a', { href: `#/exam/${id}/edit`, onclick: () => sessionStorage.setItem(`q${id}`, p.id) }, '前往修正'))))]
+        : h('p.ok-text', each() ? `抽題範圍 ${sel.length} 題皆已校對，每位學生會隨機抽 ${E().question_count} 題，可以發布。` : `${sel.length} 題皆已校對，可以發布。`),
       h('p.note', '發布後題目會鎖定，並產生作答連結與測驗代碼。尚無學生作答前，可退回編輯。'), btn)));
   }
 
@@ -391,16 +396,17 @@ async function examView(id, tab) {
     const draw = async () => {
       const n = await api('GET', `/exams/${id}/results`); if (JSON.stringify(n) === JSON.stringify(R)) return; R = n;
       const done = R.attempts.filter((a) => a.submitted_at); const avg = done.length ? Math.round(done.reduce((s, a) => s + a.score, 0) / done.length * 100) / 100 : null;
+      const m = new Map(R.questions.map((q) => [q.id, q])); const from = (x) => { const q = m.get(x.qid); return q?.source_no ? `原題號 ${q.source_no}` : '自建題'; };
       wrapEl.replaceChildren(h('div.row.between', h('p', `已繳交 ${done.length} 人，作答中 ${R.attempts.length - done.length} 人${avg === null ? '' : `，平均 ${avg} 分`}`), h('div.row', h('a.btn.primary', { href: `/api/exams/${id}/results.csv`, download: '' }, '匯出 CSV'))),
-        R.attempts.length ? h('div.tbl.grid', h('table', h('thead', h('tr', ['班級', '座號', '姓名', '總分', '繳交時間'].map((t) => h('th', t)), R.questions.map((q) => h('th.c', { title: q.stem.slice(0, 80) }, String(q.no), h('small', q.answer))), h('th', '管理'))),
+        R.attempts.length ? h('div.tbl.grid', h('table', h('thead', h('tr', ['班級', '座號', '姓名', '總分', '繳交時間'].map((t) => h('th', t)), R.each ? Array.from({ length: R.count }, (_, i) => h('th.c', String(i + 1))) : R.questions.map((q) => h('th.c', { title: q.stem.slice(0, 80) }, String(q.no), h('small', q.answer))), h('th', '管理'))),
           h('tbody', R.attempts.map((a) => h('tr', h('td', a.class_name), h('td', a.seat_no), h('td', h('button.link', { onclick: () => detail(a) }, a.name)), h('td', h('b', a.submitted_at ? String(a.score) : '－')), h('td', a.submitted_at ? fmtTime(a.submitted_at) : '作答中'),
-            a.answers.map((x) => h('td.c', { class: !a.submitted_at ? '' : x.correct ? 'ok' : 'no', title: x.choice && !x.confirmed ? '已選但未確認' : '' }, x.choice ? (x.confirmed ? x.choice : `(${x.choice})`) : '－')),
+            a.answers.map((x) => h('td.c', { class: !a.submitted_at ? '' : x.correct ? 'ok' : 'no', title: [R.each && `${from(x)}，答案 ${m.get(x.qid)?.answer}`, x.choice && !x.confirmed && '已選但未確認'].filter(Boolean).join('；') }, x.choice ? (x.confirmed ? x.choice : `(${x.choice})`) : '－')),
             h('td.nowrap', !a.submitted_at && h('button.link', { onclick: guard(async () => { await api('POST', `/attempts/${a.id}/allow-resume`, {}); toast(`${a.name} 可在新裝置以相同班級、座號、姓名接續作答`); R = null; draw(); }) }, a.allow_resume ? '已允許換裝置' : '允許換裝置'),
               h('button.link.bad', { onclick: guard(async () => { if (!await confirmBox('刪除作答紀錄', `${a.class_name} 班 ${a.seat_no} 號 ${a.name} 的作答與成績會刪除，無法復原。刪除後該生可重新作答。`, '刪除', true)) return; await api('DELETE', `/attempts/${a.id}`); R = null; draw(); }) }, '刪除'))))))) : h('p.empty', '還沒有學生開始作答。'),
-        h('p.note', '括號代表已選但未確認，不計分。點姓名可看逐題得分。'));
+        h('p.note', `${R.each ? '每位學生的題目不同，欄位為該生的第幾題。' : ''}括號代表已選但未確認，不計分。點姓名可看逐題得分${R.each ? '與原題號' : ''}。`));
     };
-    const detail = (a) => { const d = dialog([h('h2', `${a.class_name} 班 ${a.seat_no} 號 ${a.name}`), h('p.meta', a.submitted_at ? `${a.score}／100 分，答對 ${a.correct_count} 題，${fmtTime(a.submitted_at)} 繳交` : '作答中'),
-      h('div.tbl', h('table', h('thead', h('tr', ['題號', '作答', '正確答案', '得分'].map((t) => h('th', t)))), h('tbody', a.answers.map((x, i) => h('tr', h('td', String(i + 1)), h('td', x.choice ? x.choice + (x.confirmed ? '' : '（未確認）') : '未作答'), h('td', R.questions[i].answer), h('td', { class: x.correct ? 'ok' : 'no' }, a.submitted_at ? `${Math.round(x.earned * 100) / 100}／${Math.round(R.questions[i].points * 100) / 100}` : '－')))))),
+    const detail = (a) => { const m = new Map(R.questions.map((q) => [q.id, q])); const d = dialog([h('h2', `${a.class_name} 班 ${a.seat_no} 號 ${a.name}`), h('p.meta', a.submitted_at ? `${a.score}／100 分，答對 ${a.correct_count} 題，${fmtTime(a.submitted_at)} 繳交` : '作答中'),
+      h('div.tbl', h('table', h('thead', h('tr', ['題號', ...(R.each ? ['原題號'] : []), '作答', '正確答案', '得分'].map((t) => h('th', t)))), h('tbody', a.answers.map((x, i) => h('tr', h('td', String(i + 1)), R.each && h('td', { title: m.get(x.qid)?.stem }, String(m.get(x.qid)?.source_no ?? '自建')), h('td', x.choice ? x.choice + (x.confirmed ? '' : '（未確認）') : '未作答'), h('td', m.get(x.qid)?.answer), h('td', { class: x.correct ? 'ok' : 'no' }, a.submitted_at ? `${Math.round(x.earned * 100) / 100}／${Math.round(m.get(x.qid).points * 100) / 100}` : '－')))))),
       h('div.row.end', h('button.btn', { onclick: () => d.close() }, '關閉'))]); };
     body.replaceChildren(h('main.page.full', wrapEl)); await draw();
     timer = setInterval(() => draw().catch(() => {}), 5000);
