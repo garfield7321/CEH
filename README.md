@@ -2,7 +2,7 @@
 
 供高中教師進行隨堂測驗：上傳 PDF 題本，擷取並校對題目，選題發布後由學生用手機或電腦作答，繳交即自動批改。介面為繁體中文。
 
-- **後端** Node.js＋Express　**資料庫** SQLite（本機檔案）或 Turso（雲端 SQLite）
+- **後端** Node.js＋Express　**資料庫** SQLite（本機檔案）、PostgreSQL（例如 Neon）或 Turso
 - **PDF** pdf.js 擷取文字與圖片，掃描頁自動使用 Tesseract OCR（繁中＋英文，離線可用）
 - **前端** 原生 HTML／CSS／JavaScript，無須建置
 
@@ -22,14 +22,14 @@ npm start
 
 ## 部署成公開網站
 
-GitHub 只能存放程式碼，**GitHub Pages 無法執行後端與資料庫**，因此需另外使用主機。建議 Render＋Turso（皆有免費方案，限制以官網為準）：
+GitHub 只能存放程式碼，**GitHub Pages 無法執行後端與資料庫**，因此需另外使用主機。建議 Render＋Neon（皆有免費方案，限制以官網為準）：
 
-1. 到 [Turso](https://turso.tech/) 建立資料庫，取得網址（`libsql://…`）與 Token。
+1. 到 [Neon](https://neon.com/) 建立 PostgreSQL 資料庫（區域建議 Singapore），複製連線字串（`postgresql://…`）。
 2. 到 [Render](https://render.com/) 用 GitHub 登入，選 **New → Blueprint**，選擇本儲存庫；系統會讀取 `render.yaml`。
-3. 填入 `TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN` 後部署。
+3. 把連線字串填入 `DATABASE_URL` 後部署。連線字串含密碼，請勿公開或寫入程式碼。
 4. 在 Render 的 Environment 頁查看自動產生的 `TEACHER_SIGNUP_CODE`，建立教師帳號時需輸入。
 
-> 沒有設定 Turso 也能啟動，但免費主機重新啟動後**試卷與成績會全部消失**，教師端會顯示警告。
+> 沒有設定雲端資料庫也能啟動，但免費主機重新啟動後**試卷與成績會全部消失**，教師端會顯示警告。
 > 免費主機閒置後會休眠，考試前請先開啟網站喚醒。
 
 也可用 Docker：`docker build -t pdf-quiz . && docker run -p 3000:3000 -v pdfquiz:/data pdf-quiz`
@@ -39,7 +39,8 @@ GitHub 只能存放程式碼，**GitHub Pages 無法執行後端與資料庫**�
 | `PORT` | 連接埠，預設 3000 |
 | `DATA_DIR` | 本機資料庫位置，預設 `data` |
 | `TEACHER_SIGNUP_CODE` | 教師註冊碼。**公開網站務必設定**，否則任何人都能註冊教師帳號 |
-| `TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN` | 使用雲端資料庫 |
+| `DATABASE_URL` | PostgreSQL 連線字串，設定後改用雲端資料庫 |
+| `TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN` | 改用 Turso（未設定 `DATABASE_URL` 時才生效） |
 
 ## 教師操作流程
 

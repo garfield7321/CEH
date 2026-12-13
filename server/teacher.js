@@ -32,7 +32,7 @@ teacher.post('/auth/login', wrap(async (req, res) => {
   const { username = '', password = '' } = req.body;
   const key = `login:${req.ip}:${String(username).toLowerCase()}`;
   if (tooMany(key, 10, 15 * 6e4)) fail(429, '登入失敗次數過多，請 15 分鐘後再試');
-  const t = await get('SELECT * FROM teachers WHERE username=?', String(username));
+  const t = await get('SELECT * FROM teachers WHERE lower(username)=lower(?)', String(username));
   if (!t || !(await checkPassword(String(password), t.pass_hash))) fail(401, '帳號或密碼不正確');
   clearHits(key);
   await openSession(req, res, t.id);

@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'quiz-api-'));
-delete process.env.TURSO_DATABASE_URL; delete process.env.TEACHER_SIGNUP_CODE;
+delete process.env.TURSO_DATABASE_URL; delete process.env.DATABASE_URL;
+// 設定 TEST_DATABASE_URL（空白的 PostgreSQL）可改在 PostgreSQL 上跑同一組測試
+if (process.env.TEST_DATABASE_URL) process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+ delete process.env.TEACHER_SIGNUP_CODE;
 const { initDb } = await import('../server/db.js');
 const { app } = await import('../server/app.js');
 let server; let base;

@@ -13,7 +13,5 @@ services:
         value: "22"
       - key: TEACHER_SIGNUP_CODE # 教師註冊碼，自動產生，可在 Environment 頁查看
         generateValue: true
-      - key: TURSO_DATABASE_URL # 雲端資料庫網址 libsql://…，未填則資料會在重啟後消失
-        sync: false
-      - key: TURSO_AUTH_TOKEN
+      - key: DATABASE_URL # PostgreSQL 連線字串 postgresql://…（例如 Neon），未填則資料會在重啟後消失
         sync: false

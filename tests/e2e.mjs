@@ -10,7 +10,7 @@ import { launch } from './browser.mjs';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = path.join(root, 'test-output'); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out);
 const PORT = 3987; const URL_ = `http://localhost:${PORT}`;
-const server = spawn(process.execPath, ['server/index.js'], { cwd: root, stdio: 'inherit', env: { ...process.env, PORT, DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'quiz-e2e-')), TEACHER_SIGNUP_CODE: 'SCHOOL', TURSO_DATABASE_URL: '' } });
+const server = spawn(process.execPath, ['server/index.js'], { cwd: root, stdio: 'inherit', env: { ...process.env, PORT, DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'quiz-e2e-')), TEACHER_SIGNUP_CODE: 'SCHOOL', TURSO_DATABASE_URL: '', DATABASE_URL: process.env.TEST_DATABASE_URL || '' } });
 for (let i = 0; i < 50; i++) { try { await fetch(`${URL_}/healthz`); break; } catch { await new Promise((r) => setTimeout(r, 200)); } }
 
 const browser = await launch();

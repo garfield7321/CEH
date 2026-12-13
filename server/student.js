@@ -126,7 +126,7 @@ export async function submitAttempt(examId, attemptId) {
     ['UPDATE answers SET is_correct = CASE WHEN confirmed=1 AND choice=(SELECT answer FROM questions WHERE id=question_id) THEN 1 ELSE 0 END WHERE attempt_id=?', attemptId],
     ['UPDATE answers SET earned = CASE WHEN is_correct=1 THEN (SELECT points FROM questions WHERE id=question_id) ELSE 0 END WHERE attempt_id=?', attemptId],
     [`UPDATE attempts SET correct_count=(SELECT SUM(is_correct) FROM answers WHERE attempt_id=attempts.id),
-      score=(SELECT ROUND(SUM(earned),2) FROM answers WHERE attempt_id=attempts.id) WHERE id=?`, attemptId],
+      score=(SELECT ROUND(CAST(SUM(earned) AS NUMERIC),2) FROM answers WHERE attempt_id=attempts.id) WHERE id=?`, attemptId],
   ]);
   return get('SELECT * FROM attempts WHERE id=?', attemptId);
 }

@@ -52,7 +52,7 @@ async function listView() {
   const [exams, cfg] = await Promise.all([api('GET', '/exams'), api('GET', '/config')]);
   document.title = '我的試卷｜教師端';
   app.replaceChildren(top(), h('main.page',
-    cfg.ephemeral ? h('p.banner', '注意：此網站尚未連接雲端資料庫，主機重新啟動後試卷與成績會消失。請先依說明文件設定 Turso 資料庫再正式使用。') : '',
+    cfg.ephemeral ? h('p.banner', '注意：此網站尚未連接雲端資料庫，主機重新啟動後試卷與成績會消失。請先依說明文件設定雲端資料庫再正式使用。') : '',
     h('div.row.between', h('h1', '我的試卷'), h('button.btn.primary', { onclick: createExam }, '建立試卷')),
     exams.length ? h('ul.exams', exams.map((e) => h('li', h('a', { href: `#/exam/${e.id}` },
       h('span.tag', { class: e.status }, STATUS[e.status]), h('strong', e.title),

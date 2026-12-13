@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import express from 'express';
 import { HttpError, lanUrls } from './util.js';
+import { isCloud } from './db.js';
 import { student } from './student.js';
 import { teacher, MAX_PDF } from './teacher.js';
 
@@ -42,7 +43,7 @@ api.get('/config', (req, res) => {
     needSignupCode: !!process.env.TEACHER_SIGNUP_CODE,
     lan: /^(localhost|127\.|\[::1\])/.test(host) ? lanUrls(host.split(':').pop()) : [],
     // Render 免費主機的磁碟會在重啟後清空，未接雲端資料庫時提醒教師
-    ephemeral: !!process.env.RENDER && !process.env.TURSO_DATABASE_URL,
+    ephemeral: !!process.env.RENDER && !isCloud,
   });
 });
 api.use(student);
