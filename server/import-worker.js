@@ -1,12 +1,11 @@
 // 獨立子行程：PDF 解析或 OCR 若異常終止，不會拖垮網站本體，用完即釋放記憶體
-import fs from 'node:fs';
 import { extractPdf } from './pdf.js';
 import { parseLines, parseAnswerKey } from './parser.js';
 
 process.once('message', async ({ file, from, to }) => {
   let msg;
   try {
-    const r = await extractPdf(fs.readFileSync(file), { from, to, onProgress: (progress, total) => process.send({ type: 'progress', progress, total }) });
+    const r = await extractPdf(file, { from, to, onProgress: (progress, total) => process.send({ type: 'progress', progress, total }) });
     const { questions, key } = parseLines(r.lines);
     // 整份都是答案（沒有題目）時，直接以全文解析答案
     const answerKey = Object.keys(key).length || questions.some((q) => q.opt_a) ? key : parseAnswerKey(r.lines.map((l) => l.text).join('\n'));

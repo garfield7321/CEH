@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { run, get, all, batch, getBlob } from './db.js';
+import { run, get, all, batch, blobToFile } from './db.js';
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'import-worker.js');
 let queue = Promise.resolve();
@@ -17,11 +17,11 @@ export function startImport(pdfId, opts) {
   return queue;
 }
 
-function extract(buf, opts, onProgress) {
+async function extract(blobId, opts, onProgress) {
   const file = path.join(os.tmpdir(), `pdfquiz-${crypto.randomUUID()}.pdf`);
-  fs.writeFileSync(file, buf);
+  await blobToFile(blobId, file);
   return new Promise((ok, no) => {
-    const child = fork(WORKER, { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    const child = fork(WORKER, { env: { ...process.env, MALLOC_ARENA_MAX: '2' }, execArgv: ['--expose-gc', '--max-old-space-size=200', '--max-semi-space-size=8'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     const timer = setTimeout(() => { child.kill(); no(new Error('處理逾時，請指定較小的頁碼範圍再試')); }, 30 * 60 * 1000);
     child.on('message', (m) => {
       if (m.type === 'progress') onProgress(m.progress, m.total);
@@ -37,7 +37,7 @@ async function importPdf(pdfId, { from, to, answersFor }) {
   const pdf = await get('SELECT * FROM pdfs WHERE id=?', pdfId);
   if (!pdf) return;
   let last = 0;
-  const r = await extract(await getBlob(pdf.blob_id), { from, to }, (p, total) => {
+  const r = await extract(pdf.blob_id, { from, to }, (p, total) => {
     if (p - last < 3) return;
     last = p;
     run('UPDATE pdfs SET progress=?, pages=? WHERE id=?', p, total, pdfId).catch(() => {});

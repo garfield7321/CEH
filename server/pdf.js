@@ -1,5 +1,6 @@
 // PDF → 依閱讀順序排列的「行」與插圖。文字層優先；沒有文字層的頁面改用 OCR。
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -200,10 +201,10 @@ async function makeOcr() {
   return createWorker(['chi_tra', 'eng'], 1, { langPath: dir, cachePath: dir, gzip: true, errorHandler: () => {} });
 }
 
-async function ocrLines(worker, page, n) {
-  const scale = 2.5;
-  const canvas = await renderPage(page, scale);
-  const { data } = await worker.recognize(canvas.toBuffer('image/png'), {}, { blocks: true });
+const OCR_SCALE = 2.5;
+async function ocrLines(worker, png, n) {
+  const scale = OCR_SCALE;
+  const { data } = await worker.recognize(png, {}, { blocks: true });
   const lines = [];
   for (const b of data.blocks || []) for (const p of b.paragraphs) for (const l of p.lines) {
     const text = l.text.trim().replace(/(?<=[\u3000-\u9fff\uff00-\uffef])\s+(?=[\u3000-\u9fff\uff00-\uffef])/g, '')
@@ -216,28 +217,88 @@ async function ocrLines(worker, page, n) {
   return lines.sort((a, b) => a.y - b.y);
 }
 
+// 有些翻譯過的 PDF 把原文以完全透明的文字藏在譯文底下；只留下看得見的文字。
+// 依內容串流順序比對「繪圖指令」與「文字項目」，回傳要捨棄的文字項目。
+async function hiddenItems(page, ops, content) {
+  const glyphs = []; const stack = []; let alpha = 1; let hidden = false; let shown = false;
+  ops.fnArray.forEach((fn, i) => {
+    const a = ops.argsArray[i];
+    if (fn === OPS.save || fn === OPS.paintFormXObjectBegin) stack.push(alpha);
+    else if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) alpha = stack.pop() ?? 1;
+    else if (fn === OPS.setGState) { for (const [k, v] of a[0]) if (k === 'ca') alpha = v; } else if (fn === OPS.showText) {
+      for (const g of a[0]) if (g?.unicode?.trim()) { for (const c of g.unicode.replace(/\s/g, '')) glyphs.push([c, alpha < 0.02]); if (alpha < 0.02) hidden = true; else shown = true; }
+    }
+  });
+  if (!hidden || !shown) return null; // 整頁都透明時（例如掃描檔附的辨識文字）照常使用
+  const raw = (await page.getTextContent({ disableNormalization: true })).items;
+  if (raw.length !== content.items.length) return null;
+  const text = glyphs.map((g) => g[0]).join(''); const index = []; glyphs.forEach((g, k) => { for (let c = 0; c < g[0].length; c++) index.push(k); });
+  const drop = new Set(); let at = 0;
+  raw.forEach((it, i) => {
+    const s = (it.str || '').replace(/\s/g, '');
+    if (!s) return;
+    const p = text.indexOf(s, at);
+    if (p < 0) return;
+    at = p + s.length;
+    if (glyphs[index[p]][1]) drop.add(content.items[i]);
+  });
+  return drop;
+}
+
+// 大型題本若一次開著處理完，圖片與字型會累積到數 GB；每處理幾頁就關閉重開，釋放記憶體
+const REOPEN = 12;
+const load = (src) => openPdf(typeof src === 'string' ? fs.readFileSync(src) : src);
+// 圖片在背景解碼，必須等它到齊再清理頁面，否則會一直留在記憶體
+async function release(page, ops) {
+  const ids = new Set(ops.fnArray.flatMap((f, i) => (f === OPS.paintImageXObject ? [ops.argsArray[i][0]] : [])));
+  let timer;
+  await Promise.race([
+    Promise.all([...ids].map((id) => new Promise((r) => { (id.startsWith('g_') ? page.commonObjs : page.objs).get(id, r); }))),
+    new Promise((r) => { timer = setTimeout(r, 15000); }),
+  ]);
+  clearTimeout(timer); // 計時器會連帶保留整頁資料
+  page.cleanup();
+  if (globalThis.gc && process.memoryUsage().arrayBuffers > 60e6) globalThis.gc();
+}
+function pager(src) {
+  let doc = null; let used = 0;
+  const close = async () => { const d = doc; doc = null; used = 0; if (d) await d.destroy(); globalThis.gc?.(); };
+  return {
+    close,
+    open: async () => (doc ??= await load(src)),
+    async page(n) {
+      if (used >= REOPEN) await close();
+      doc ??= await load(src);
+      used++;
+      return doc.getPage(n);
+    },
+  };
+}
+
 /** 回傳 { total, lines, images:Map(key→PNG Buffer) }；lines 內含 {image:key} 的插圖行 */
-export async function extractPdf(buf, { from = 1, to = Infinity, onProgress = () => {} } = {}) {
-  const doc = await openPdf(buf);
-  const total = doc.numPages;
+export async function extractPdf(src, { from = 1, to = Infinity, onProgress = () => {} } = {}) {
+  const pdf = pager(src); // 檔案路徑或 Buffer
+  const total = (await pdf.open()).numPages;
   const last = Math.min(to, total);
-  if (from > last) { await doc.destroy(); throw new Error(`頁碼範圍不正確，此 PDF 共 ${total} 頁`); }
+  if (from > last) { await pdf.close(); throw new Error(`頁碼範圍不正確，此 PDF 共 ${total} 頁`); }
   const pages = []; const images = new Map();
-  let worker = null; let release = null; let ocrPages = 0; let ocrFailed = 0;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quiz-ocr-'));
+  let worker = null; let unlock = null; let ocrPages = 0; let ocrFailed = 0;
   const needOcr = async () => {
     if (worker) return worker;
     // 一次只跑一份 OCR，避免記憶體不足
-    const prev = ocrQueue; ocrQueue = new Promise((r) => { release = r; });
+    const prev = ocrQueue; ocrQueue = new Promise((r) => { unlock = r; });
     await prev;
     worker = await makeOcr();
     return worker;
   };
   try {
     for (let n = from; n <= last; n++) {
-      const page = await doc.getPage(n);
+      const page = await pdf.page(n);
       const vp = page.getViewport({ scale: 1 });
       const content = await page.getTextContent();
       const ops = await page.getOperatorList();
+      const drop = await hiddenItems(page, ops, content);
       const fonts = {};
       const monoFont = (f) => {
         if (!(f in fonts)) {
@@ -251,7 +312,7 @@ export async function extractPdf(buf, { from = 1, to = Infinity, onProgress = ()
       };
       const items = [];
       for (const it of content.items) {
-        if (!it.str?.trim()) continue;
+        if (!it.str?.trim() || drop?.has(it)) continue;
         const t = Util.transform(vp.transform, it.transform);
         if (Math.abs(Math.atan2(t[1], t[0])) > 0.1) continue; // 斜向浮水印
         const h = Math.hypot(t[2], t[3]);
@@ -266,18 +327,25 @@ export async function extractPdf(buf, { from = 1, to = Infinity, onProgress = ()
       const rec = { n, height: vp.height, lines: [], boxes: full ? [] : boxes, ocr: false };
       if (chars < 20 && (boxes.length || ops.fnArray.length > 40)) {
         rec.ocr = true; rec.boxes = []; ocrPages++;
-        try {
-          rec.lines = await ocrLines(await needOcr(), page, n);
-        } catch (e) { console.error('OCR 失敗', n, e); ocrFailed++; }
+        rec.png = path.join(tmp, `${n}.png`);
+        fs.writeFileSync(rec.png, (await renderPage(page, OCR_SCALE)).toBuffer('image/png'));
       } else {
         const g = findGutter(items, vp.width, pages.findLast((p) => p.gutter)?.gutter);
         rec.lines = g ? [...buildLines(items.filter((i) => i.x < g), n, 0), ...buildLines(items.filter((i) => i.x >= g), n, 1)] : buildLines(items, n, 0);
         rec.gutter = g;
       }
       pages.push(rec);
-      page.cleanup();
-      onProgress(Math.round(((n - from + 1) / (last - from + 1)) * 90), total);
+      await release(page, ops);
+      onProgress(Math.round(((n - from + 1) / (last - from + 1)) * 60), total);
       await new Promise(setImmediate);
+    }
+    await pdf.close();
+
+    // PDF 關閉後才辨識文字，兩者不同時占用記憶體
+    const scans = pages.filter((p) => p.png);
+    for (const [i, p] of scans.entries()) {
+      try { p.lines = await ocrLines(await needOcr(), p.png, p.n); } catch (e) { console.error('OCR 失敗', p.n, e); ocrFailed++; }
+      onProgress(60 + Math.round(((i + 1) / scans.length) * 25), total);
     }
 
     dropFurniture(pages);
@@ -286,18 +354,28 @@ export async function extractPdf(buf, { from = 1, to = Infinity, onProgress = ()
     const bk = (b) => [b.x, b.y, b.w, b.h].map((v) => Math.round(v / 4)).join();
     for (const p of pages) for (const b of p.boxes) boxCount.set(bk(b), (boxCount.get(bk(b)) || 0) + 1);
 
+    for (const p of pages) {
+      p.boxes = p.boxes.filter((b) => boxCount.get(bk(b)) < 3 && !isFrame(b, p.lines));
+      if (!p.boxes.length) continue;
+      const page = await pdf.page(p.n);
+      const canvas = await renderPage(page, 2);
+      page.cleanup();
+      for (const b of p.boxes) {
+        const w = Math.round(b.w * 2); const h = Math.round(b.h * 2);
+        const c = createCanvas(w, h);
+        c.getContext('2d').drawImage(canvas, Math.round(b.x * 2), Math.round(b.y * 2), w, h, 0, 0, w, h);
+        b.png = c.toBuffer('image/png');
+      }
+    }
+    await pdf.close();
+    onProgress(88, total);
+
     const lines = [];
     for (const p of pages) {
-      const boxes = p.boxes.filter((b) => boxCount.get(bk(b)) < 3 && !isFrame(b, p.lines));
-      if (boxes.length) {
-        const page = await doc.getPage(p.n);
-        const canvas = await renderPage(page, 2);
-        for (const b of boxes) {
+      if (p.boxes.length) {
+        for (const b of p.boxes) {
           const key = crypto.randomBytes(16).toString('hex');
-          const w = Math.round(b.w * 2); const h = Math.round(b.h * 2);
-          const c = createCanvas(w, h);
-          c.getContext('2d').drawImage(canvas, Math.round(b.x * 2), Math.round(b.y * 2), w, h, 0, 0, w, h);
-          const png = c.toBuffer('image/png');
+          const { png } = b;
           const col = p.gutter && b.x >= p.gutter ? 1 : 0;
           // 有些題本把答案印在圖片裡：辨識圖中文字，答案框轉成答案，不放進題目
           let leak = false;
@@ -325,7 +403,8 @@ export async function extractPdf(buf, { from = 1, to = Infinity, onProgress = ()
     return { total, lines, images, ocrPages, ocrFailed };
   } finally {
     if (worker) await worker.terminate().catch(() => {});
-    release?.();
-    await doc.destroy();
+    unlock?.();
+    await pdf.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 }

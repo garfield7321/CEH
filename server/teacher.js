@@ -149,6 +149,16 @@ teacher.get('/pdfs/:id/file', wrap(async (req, res) => {
   const p = await ownPdf(req);
   res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(p.filename)}` }).send(await getBlob(p.blob_id));
 }));
+// 檔案已存在資料庫，匯入失敗時不必重新上傳
+teacher.post('/pdfs/:id/retry', wrap(async (req, res) => {
+  const p = await ownPdf(req);
+  await draftExam(req, p.exam_id);
+  const r = await run(`UPDATE pdfs SET status='processing', progress=0, message='' WHERE id=? AND status='error'`, p.id);
+  if (!r.rowsAffected) fail(409, '這份 PDF 不需要重新匯入');
+  await run('DELETE FROM questions WHERE pdf_id=?', p.id); // 清掉中斷前只存了一部分的題目
+  startImport(p.id, { from: 1 });
+  res.json({ ok: true });
+}));
 teacher.delete('/pdfs/:id', wrap(async (req, res) => {
   const p = await ownPdf(req);
   await draftExam(req, p.exam_id);

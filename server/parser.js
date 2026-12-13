@@ -17,7 +17,7 @@ const ANS_LINE = /^\s*(?:[Cc](?:orrect|ORRECT)\s+)?(?:[Aa](?:nswers?|NSWERS?|ns|
 const KEY_TITLE = /^\s*\(?\s*(?:.{0,24}(?:答案|解答)\s*(?:頁|卷|欄|表|與解析)?|.{0,24}answer\s*(?:key|sheet)s?|answers)\s*\)?\s*:?\s*$/i;
 
 const Q_STYLES = {
-  explicit: [/^\s*(?:question\s*(?:no\.?)?\s*#?\s*|q\.?\s*)(\d{1,4})\b\s*[.:、)]?\s*/i, /^\s*第\s*(\d{1,4})\s*題\s*(?![到至~\-–])[.:、]?\s*/],
+  explicit: [/^\s*(?:question\s*(?:no\.?)?\s*#?\s*|q\.?\s*)(\d{1,4})\b\s*[.:、)]?\s*/i, /^\s*(?:問題|題目|試題)\s*#?\s*(\d{1,4})(?!\d)\s*[.:、)]?\s*/, /^\s*第\s*(\d{1,4})\s*題\s*(?![到至~\-–])[.:、]?\s*/],
   bracket: [/^\s*\(\s*([A-D]?)\s*\)\s*(\d{1,3})\s*[.、:)](?!\d)\s*/, /^\s*\(\s+()\)\s*(\d{1,3})\s+(?=[^\d\s])/, /^\s*_{2,}\s*()(\d{1,3})\s*[.、]\s*/],
   plain: [/^\s*(\d{1,3})\s*[.、)]\s*(?!\d)/],
 };
@@ -140,7 +140,7 @@ export function splitOptions(body) {
     const g = m[2]; const letter = 'ⒶⒷⒸⒹ'.includes(g) ? L['ⒶⒷⒸⒹ'.indexOf(g)] : g;
     return { letter, pos: m.index + m[1].length, end: m.index + m[0].length, bol: /(^|\n)\s*$/.test(t.slice(0, m.index + m[1].length)) };
   });
-  const sets = [scan(/()\(\s*([A-H])\s*\)\s*/g), scan(/((?:^|\n)\s*)([A-H])\s*[.):、]\s*/g), scan(/((?:^|\n|\s)\s*)([A-H])\s*[.)、]\s*/g), scan(/()([ⒶⒷⒸⒹ])\s*/g)];
+  const sets = [scan(/()\(\s*([A-H])\s*\)\s*/g), scan(/((?:^|\n)\s*)([A-H])\s*[.):、]\s*/g), scan(/((?:^|[\s;,。!?)])\s*)([A-H])\s*[.)、]\s*/g), scan(/()([ⒶⒷⒸⒹ])\s*/g)];
   let best = null;
   for (const marks of sets) {
     const starts = marks.filter((m) => m.letter === 'A');
@@ -162,7 +162,7 @@ export function splitOptions(body) {
   if (!best) return { stem: body.trim(), opts: {}, extra: '' };
   const { list, extra, chain } = best;
   const opts = {};
-  list.forEach((m, i) => { opts[m.letter] = body.slice(m.end, list[i + 1]?.pos ?? extra?.pos ?? body.length).trim(); });
+  list.forEach((m, i) => { opts[m.letter] = body.slice(m.end, list[i + 1]?.pos ?? extra?.pos ?? body.length).trim().replace(/\s*[；;]$/, ''); });
   return { stem: body.slice(0, list[0].pos).trim(), opts, extra: extra ? body.slice(extra.pos).trim() : '', found: Object.keys(chain) };
 }
 

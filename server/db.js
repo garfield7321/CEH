@@ -129,7 +129,7 @@ export async function initDb() {
     await client.batch(SCHEMA, 'write');
   }
   // 伺服器中途重啟時，未完成的匯入無法續跑
-  await client.execute(`UPDATE pdfs SET status='error', message='伺服器重新啟動，匯入中斷，請刪除後重新上傳' WHERE status='processing'`);
+  await client.execute(`UPDATE pdfs SET status='error', message='伺服器重新啟動，匯入中斷，請按「重新匯入」' WHERE status='processing'`);
 }
 
 const plain = (rs) => rs.rows.map((r) => Object.fromEntries(rs.columns.map((c, i) => [c, r[i]])));
@@ -148,12 +148,19 @@ export async function putBlob(buf) {
   }
   return id;
 }
-export async function getBlob(id) {
-  const parts = [];
+export async function* blobChunks(id) {
   for (let s = 0; ; s++) {
     const r = await get('SELECT data FROM blobs WHERE id=? AND seq=?', id, s);
-    if (!r) break;
-    parts.push(Buffer.from(r.data));
+    if (!r) return;
+    yield Buffer.from(r.data);
   }
+}
+export async function getBlob(id) {
+  const parts = [];
+  for await (const c of blobChunks(id)) parts.push(c);
   return parts.length ? Buffer.concat(parts) : null;
+}
+export async function blobToFile(id, file) {
+  fs.writeFileSync(file, '');
+  for await (const c of blobChunks(id)) fs.appendFileSync(file, c);
 }

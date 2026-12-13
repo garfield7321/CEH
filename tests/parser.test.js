@@ -67,3 +67,19 @@ test('框住答案文字的圖不得擷取給學生', () => {
   assert.ok(isFrame(box, [L('two (Correct Answer)', 120)]));
   assert.ok(!isFrame(box, [L('Correct Answer: A', 200), L('圖一說明', 120)]));
 });
+test('翻譯版 PDF：略過透明的原文，選項以分號相連仍可切開', async () => {
+  const page = ['/H gs BT /F 12 Tf 60 700 Td (Question #1 Hidden original text) Tj ET /V gs',
+    'BT /F 12 Tf 60 700 Td (Question 1) Tj 0 -20 Td (Which protocol resolves names?) Tj 0 -20 Td (A\\) FTP; B\\) SMTP; C\\) DNS \\(Correct Answer\\)) Tj 0 -20 Td (D\\) SSH) Tj ET'].join('\n');
+  const objs = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Count 1/Kids[3 0 R]>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>/ExtGState<</H<</ca 0>>/V<</ca 1>>>>>>>>',
+    `<</Length ${page.length}>>\nstream\n${page}\nendstream`, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'];
+  let pdf = '%PDF-1.4\n'; const at = objs.map((o, i) => { const p = pdf.length; pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; return p; });
+  const x = pdf.length;
+  pdf += `xref\n0 6\n0000000000 65535 f \n${at.map((p) => `${String(p).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`;
+  const { questions: [q] } = parseLines((await extractPdf(Buffer.from(pdf))).lines);
+  assert.deepEqual([q.stem, q.opt_a, q.opt_b, q.opt_c, q.opt_d, q.answer], ['Which protocol resolves names?', 'FTP', 'SMTP', 'DNS', 'SSH', 'C']);
+});
+test('中文題號「問題 #12」', () => {
+  const { questions: q } = parseLines(['問題 1', '何者正確？', 'A) 甲', 'B) 乙', 'C) 丙', 'D) 丁', '正確答案：B  B', '問題 #2', '何者錯誤？', 'A) 甲', 'B) 乙', 'C) 丙', 'D) 丁', '正確答案：C'].map((t, i) => L(t, i * 20)));
+  assert.deepEqual(q.map((x) => [x.source_no, x.answer, errors(x)]), [[1, 'B', []], [2, 'C', []]]);
+});

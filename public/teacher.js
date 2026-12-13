@@ -136,6 +136,7 @@ async function examView(id, tab) {
         h('div', h('strong', p.filename), h('p.meta', p.status === 'processing' ? `辨識中 ${p.progress}%${p.pages ? `（共 ${p.pages} 頁）` : ''}` : p.message), p.status === 'processing' && h('progress', { max: 100, value: p.progress })),
         h('div.row', p.status === 'done' && h('a.btn.small.primary', { href: `#/exam/${id}/edit` }, '校對題目'),
           p.status === 'done' && h('button.btn.small', { onclick: () => pasteKey(p) }, '貼上答案'),
+          p.status === 'error' && h('button.btn.small.primary', { onclick: guard(async () => { await api('POST', `/pdfs/${p.id}/retry`); await reload(); importTab(); }) }, '重新匯入'),
           p.status !== 'processing' && h('button.btn.small.ghost', { onclick: guard(async () => {
             const n = S.questions.filter((q) => q.pdf_id === p.id).length;
             if (!await confirmBox('刪除 PDF', `「${p.filename}」及由它匯入的 ${n} 題都會刪除，無法復原。`, '刪除', true)) return;
@@ -144,7 +145,7 @@ async function examView(id, tab) {
     };
     const poll = async () => {
       if (!S.pdfs.some((p) => p.status === 'processing')) return;
-      timer = setTimeout(async () => { try { const n = S.pdfs.length; await reload(); draw(); if (S.pdfs.length !== n) return; } catch { /* 稍後再試 */ } poll(); }, 1000);
+      timer = setTimeout(async () => { try { const n = S.pdfs.length; await reload(); draw(); if (S.pdfs.length !== n) return; } catch { /* 稍後再試 */ } poll(); }, 2500);
     };
     const books = S.pdfs.filter((p) => p.status === 'done' && S.questions.some((q) => q.pdf_id === p.id));
     const file = h('input', { id: 'file', name: 'file', type: 'file', accept: 'application/pdf,.pdf', required: true });

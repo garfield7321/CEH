@@ -91,6 +91,18 @@ test('25 題 PDF → 選 20 題 → 發布；條件不符時阻擋', async () =>
   for (const u of [`/pdfs/${pdf}/file`, `/exams/${id}`, `/exams/${id}/results`]) assert.equal((await T2.req('GET', u)).status, 404, u);
 });
 
+test('匯入中斷後可重新匯入，不必重傳', async () => {
+  const { id } = await T.ok('POST', '/exams', { title: '重新匯入', question_count: 1 });
+  const fd = new FormData(); fd.append('file', new Blob([fs.readFileSync(new URL('./fixtures/two-column.pdf', import.meta.url))], { type: 'application/pdf' }), 'x.pdf');
+  const { id: pdf } = await T.ok('POST', `/exams/${id}/pdfs`, fd);
+  const wait = async () => { for (let i = 0; i < 100; i++) { const d = await T.ok('GET', `/exams/${id}`); if (d.pdfs[0].status !== 'processing') return d; await new Promise((r) => setTimeout(r, 200)); } };
+  assert.equal((await wait()).questions.length, 18);
+  assert.equal((await T.req('POST', `/pdfs/${pdf}/retry`, {})).status, 409);
+  const { run } = await import('../server/db.js'); await run("UPDATE pdfs SET status='error' WHERE id=?", pdf);
+  await T.ok('POST', `/pdfs/${pdf}/retry`, {});
+  const d = await wait(); assert.equal(d.pdfs[0].status, 'done'); assert.equal(d.questions.length, 18, '不可重複匯入');
+});
+
 test('作答、未確認、改答、恢復、計分、重複繳交與 CSV', async () => {
   const { id, code } = await publish('計分測驗', ['A', 'B', 'C', 'D']);
   const { c, s } = await start(code, ' ２０１ ', '05', '=林同學');
