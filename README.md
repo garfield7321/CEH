@@ -2,7 +2,7 @@
 
 供高中教師進行隨堂測驗：上傳 PDF 題本，擷取並校對題目，選題發布後由學生用手機或電腦作答，繳交即自動批改。介面為繁體中文。
 
-- **後端** Node.js＋Express　**資料庫** SQLite（本機檔案）、PostgreSQL（例如 Neon）或 Turso
+- **後端** Node.js＋Express　**資料庫** SQLite（本機檔案）、PostgreSQL（例如 Supabase、Neon）或 Turso
 - **PDF** pdf.js 擷取文字與圖片，掃描頁自動使用 Tesseract OCR（繁中＋英文，離線可用）
 - **前端** 原生 HTML／CSS／JavaScript，無須建置
 
@@ -22,15 +22,16 @@ npm start
 
 ## 部署成公開網站
 
-GitHub 只能存放程式碼，**GitHub Pages 無法執行後端與資料庫**，因此需另外使用主機。建議 Render＋Neon（皆有免費方案，限制以官網為準）：
+GitHub 只能存放程式碼，**GitHub Pages 無法執行後端與資料庫**，因此需另外使用主機。建議 Render＋Supabase（皆有免費方案，限制以官網為準）：
 
-1. 到 [Neon](https://neon.com/) 建立 PostgreSQL 資料庫（區域建議 Singapore），複製連線字串（`postgresql://…`）。
+1. 到 [Supabase](https://supabase.com/dashboard) 用 GitHub 登入並建立專案（區域建議 Singapore），按 **Connect** 複製 **Session pooler** 連線字串（`postgresql://…pooler.supabase.com:5432/postgres`），把 `[YOUR-PASSWORD]` 換成資料庫密碼。也可改用 [Neon](https://neon.com/)。
 2. 到 [Render](https://render.com/) 用 GitHub 登入，選 **New → Blueprint**，選擇本儲存庫；系統會讀取 `render.yaml`。
 3. 把連線字串填入 `DATABASE_URL` 後部署。連線字串含密碼，請勿公開或寫入程式碼。
 4. 在 Render 的 Environment 頁查看自動產生的 `TEACHER_SIGNUP_CODE`，建立教師帳號時需輸入。
 
 > 沒有設定雲端資料庫也能啟動，但免費主機重新啟動後**試卷與成績會全部消失**，教師端會顯示警告。
 > 免費主機閒置後會休眠，考試前請先開啟網站喚醒。
+> Supabase 免費專案連續一週沒有活動會暫停（資料保留），需到 Supabase 管理畫面按恢復；寒暑假後請先確認。
 
 也可用 Docker：`docker build -t pdf-quiz . && docker run -p 3000:3000 -v pdfquiz:/data pdf-quiz`
 

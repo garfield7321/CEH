@@ -26,7 +26,10 @@ const pgArg = (v) => (typeof v === 'boolean' ? +v : typeof v === 'string' ? v.re
 
 function connectPg() {
   pg.types.setTypeParser(20, Number); // COUNT／SUM 的 bigint
-  const pool = new pg.Pool({ connectionString: PG_URL, max: 8, idleTimeoutMillis: 30000, connectionTimeoutMillis: 20000 });
+  // 遠端資料庫一律加密；連線字串未指定 sslmode 時（例如 Supabase，使用自家憑證）不驗證憑證來源
+  const local = /@(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(PG_URL);
+  const ssl = local || /[?&]ssl(mode)?=/.test(PG_URL) ? undefined : { rejectUnauthorized: false };
+  const pool = new pg.Pool({ connectionString: PG_URL, ...(ssl && { ssl }), max: 8, idleTimeoutMillis: 30000, connectionTimeoutMillis: 20000 });
   pool.on('error', (e) => console.error('資料庫閒置連線中斷：', e.message));
   const query = async (c, { sql, args = [] }) => {
     const r = await c.query(toPg(sql), args.map(pgArg));
@@ -64,6 +67,8 @@ function connectPg() {
     }),
     init: () => write(async (c) => {
       for (const s of SCHEMA) await c.query(pgSchema(s));
+      // Supabase 會把 public 資料表開放給它的 REST API；啟用 RLS 且不設規則，只有本系統（資料表擁有者）能存取
+      for (const t of SCHEMA.map((s) => s.match(/^CREATE TABLE IF NOT EXISTS (\w+)/)?.[1]).filter(Boolean)) await c.query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
       await c.query('CREATE UNIQUE INDEX IF NOT EXISTS teachers_username ON teachers(lower(username))');
     }),
     close: () => pool.end(),
