@@ -144,9 +144,11 @@ student.post('/take/:code/submit', wrap(async (req, res) => {
 
 // 圖片：已發布且入選題目的圖才對外，其餘僅限出題教師
 student.get('/images/:id', wrap(async (req, res) => {
-  const img = /^\w{32}$/.test(req.params.id) && await get('SELECT i.*, e.teacher_id, e.status FROM images i JOIN exams e ON e.id=i.exam_id WHERE i.id=?', req.params.id);
+  const img = /^\w{32}$/.test(req.params.id) && await get('SELECT i.*, e.teacher_id, e.status, e.practice FROM images i JOIN exams e ON e.id=i.exam_id WHERE i.id=?', req.params.id);
   if (!img) fail(404, '找不到圖片');
   const used = img.status !== 'draft' && await get('SELECT 1 FROM questions WHERE exam_id=? AND selected=1 AND (stem||opt_a||opt_b||opt_c||opt_d) LIKE ?', img.exam_id, `%img:${img.id})%`);
-  if (!used && (await currentTeacher(req))?.id !== img.teacher_id) fail(404, '找不到圖片');
+  // 練習模式開放時，已校對題目的圖也要能顯示
+  const drill = !used && (img.practice === 'always' || (img.practice === 'auto' && img.status !== 'published')) && await get('SELECT 1 FROM questions WHERE exam_id=? AND reviewed=1 AND (stem||opt_a||opt_b||opt_c||opt_d) LIKE ?', img.exam_id, `%img:${img.id})%`);
+  if (!used && !drill && (await currentTeacher(req))?.id !== img.teacher_id) fail(404, '找不到圖片');
   res.set({ 'Content-Type': img.mime, 'Cache-Control': 'private, max-age=86400' }).send(await getBlob(img.id));
 }));

@@ -162,3 +162,11 @@ fieldset { border: 0; padding: 0; margin: .9rem 0; } legend { font-weight: 600; 
 .seg { display: grid; grid-template-columns: repeat(3, auto); } .seg button { border: 1px solid #a9b7b1; background: #fff; padding: .3rem .3rem; min-height: 38px; font-size: .88rem; } .seg button + button { border-left: 0; } .seg button:first-child { border-radius: 7px 0 0 7px; } .seg button:last-child { border-radius: 0 7px 7px 0; } .seg [aria-pressed=true] { background: var(--board); color: #fff; border-color: var(--board); }
 .side { overflow-y: auto; } .qlist { flex: 1 0 240px; }
 @media (max-width: 760px) { .side { height: auto; } .qlist { flex: none; max-height: 46vh; } }
+
+/* 練習模式 */
+.setup .btn.big { width: 100%; margin-top: 1.1rem; } .kinds { border: 0; padding: 0; margin: 1rem 0 0; display: grid; gap: .5rem; } .kinds legend { font-weight: 600; margin-bottom: .4rem; padding: 0; }
+.kind { display: flex; gap: .7rem; align-items: center; margin: 0; padding: .7rem .9rem; border: 2px solid var(--line); border-radius: var(--r); font-weight: 500; cursor: pointer; } .kind small { display: block; } .kind:has(:checked) { border-color: var(--board); background: var(--board-l); }
+.pick-head { margin: .9rem 0 .4rem; } .pick-list { margin-top: .5rem; max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r); }
+.pick-row { display: flex; gap: .7rem; align-items: flex-start; margin: 0; padding: .6rem .8rem; font-weight: 400; border-bottom: 1px solid #e8edeb; cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 62px; } .pick-row input { margin-top: .25rem; } .pick-row span { overflow-wrap: anywhere; min-width: 0; }
+.q-map .no { background: var(--bad-l); border-color: var(--bad); color: var(--bad); } .q-status.no { color: var(--bad); } .sum .no { background: var(--bad-l); color: var(--bad); }
+.opt em:empty { display: none; } .opt.right .key { background: var(--board); color: #fff; } .opt.wrong .key { background: var(--bad); color: #fff; } .stack { display: grid; gap: .6rem; }

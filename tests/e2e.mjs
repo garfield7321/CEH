@@ -85,7 +85,7 @@ try {
 
   /* ── 學生（手機） ── */
   const s = await open(phone);
-  await s.goto(URL_); await s.fill('#code', code.toLowerCase()); await shot(s, '10-輸入代碼'); await s.getByRole('button', { name: '進入測驗' }).click();
+  await s.goto(URL_); await s.fill('#code', code.toLowerCase()); await shot(s, '10-輸入代碼'); await s.getByRole('button', { name: '進入', exact: true }).click();
   await s.fill('#className', '201'); await s.fill('#seatNo', '5'); await s.fill('#name', '陳同學'); await shot(s, '11-填寫資料'); await s.getByRole('button', { name: '開始作答' }).click();
   const prog = (a, c, total = 20) => s.getByText(`第 ${a}／${total} 題｜已確認 ${c} 題`).waitFor();
   const btn = (name) => s.getByRole('button', { name, exact: true }); const pick = (k) => s.locator(`label.opt[data-k=${k}]`).click();
@@ -156,6 +156,20 @@ try {
   assert.ok(new Set(seen).size > 1, '不同學生的題目應不同');
   await t.getByRole('link', { name: '作答與成績' }).click(); await t.getByText('已繳交 3 人').waitFor(); await shot(t, '22-各自抽題成績'); await t.getByRole('button', { name: '同學1' }).click(); await t.locator('dialog').getByText('原題號').waitFor(); await shot(t, '23-各自抽題明細'); await t.locator('dialog').getByRole('button', { name: '關閉' }).click();
   pass('隨機模式下每位學生題目不同，重新整理不變，計分與成績統計正確');
+
+  /* ── 練習模式 ── */
+  await t.getByRole('link', { name: '練習模式' }).click(); await t.getByLabel(/一律開放/).check(); await t.getByRole('button', { name: '儲存設定' }).click(); const codeP = (await t.locator('.bigcode').textContent()).trim(); await t.locator('.qr').evaluate((i) => i.complete || new Promise((r) => { i.onload = r; })); await shot(t, '40-練習設定', true);
+  const z = await open(phone); await z.goto(URL_); await z.fill('#code', codeP.toLowerCase()); await z.getByRole('button', { name: '進入', exact: true }).click(); await z.getByText('要練習哪些題目？').waitFor(); assert.ok(z.url().includes('/p/')); await noOverflow(z, '練習選題'); await shot(z, '41-練習選題');
+  const zb = (name) => z.getByRole('button', { name, exact: true }); const ans = async (k) => { await z.locator(`.opt[data-k=${k}]`).click(); await zb('確定').click(); };
+  await z.getByLabel('自己勾選題目').check(); await z.locator('.pick-row').nth(11).waitFor(); await z.getByPlaceholder('搜尋題號或文字').fill('隨機題 1'); for (const k of [0, 1, 2]) await z.locator('.pick-row input').nth(k).check(); await z.getByText('已勾選 3 題').waitFor(); await noOverflow(z, '練習勾選'); await shot(z, '42-自己勾選');
+  await zb('開始練習（3 題）').click(); await z.getByText('第 1／3 題｜答對 0／0').waitFor(); assert.ok(await zb('確定').isDisabled());
+  await ans('B'); await z.getByText('答錯了，正確答案是 A').waitFor(); await z.locator('.opt.wrong[data-k=B]').waitFor(); await z.locator('.opt.right[data-k=A]').waitFor(); await shot(z, '43-答錯');
+  await zb('下一題').click(); await ans('A'); await z.getByText('答對了').waitFor(); await z.reload(); await z.getByText('第 2／3 題｜答對 1／2').waitFor(); await z.getByText('答對了').waitFor();
+  await zb('下一題').click(); await zb('看結果').click(); await z.getByText('未作答的題目').waitFor(); await noOverflow(z, '練習結果'); await shot(z, '44-練習結果', true);
+  await z.getByRole('button', { name: '再練一次答錯的 1 題' }).click(); await z.getByText('第 1／1 題｜答對 0／0').waitFor(); await ans('A'); await z.getByText('答對了').waitFor(); await zb('重新選題').click(); await z.getByText('要練習哪些題目？').waitFor(); assert.equal(await z.getByText(/上次答錯的題目/).count(), 0, '答對後移出錯題');
+  await z.fill('#n', '5'); await zb('開始練習').click(); await z.getByText('第 1／5 題｜答對 0／0').waitFor();
+  await t.getByLabel(/測驗進行中自動暫停/).check(); await t.getByRole('button', { name: '儲存設定' }).click(); await t.getByText('測驗進行中，練習目前暫停').waitFor(); await z.reload(); await z.getByText('測驗進行中，練習暫停').waitFor(); await z.context().close();
+  pass('練習模式：自主選題、即時核對、重練錯題、重新整理接續、測驗中暫停');
 
   /* ── 教師端手機版 ── */
   const m = await open({ ...phone, storageState: await t.context().storageState() }); await m.goto(`${URL_}/teacher`); await m.getByText('我的試卷').first().waitFor(); await shot(m, '30-教師手機'); await noOverflow(m, '教師手機列表'); await m.getByRole('link', { name: /資訊科技/ }).click(); await m.locator('.bigcode').waitFor(); await noOverflow(m, '教師手機測驗頁');

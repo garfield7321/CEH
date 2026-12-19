@@ -8,7 +8,7 @@ import { sha, hashPassword, checkPassword, cookies, openSession, currentTeacher,
 import { startImport, applyKey } from './import.js';
 import { submitAttempt } from './student.js';
 import { parseAnswerKey } from './parser.js';
-import { LETTERS, fail, str, wrap, selectedQuestions } from './util.js';
+import { LETTERS, fail, str, wrap, selectedQuestions, parseRanges } from './util.js';
 
 export const teacher = express.Router();
 export const MAX_PDF = 40 * 1024 * 1024;
@@ -112,6 +112,10 @@ teacher.patch('/exams/:id', wrap(async (req, res) => {
       if (!b.answer_release_at || Number.isNaN(+d)) fail(400, '請設定答案公布時間');
       set.answer_release_at = d.toISOString();
     }
+  }
+  if ('practice' in b) {
+    set.practice = ['off', 'auto', 'always'].includes(b.practice) ? b.practice : fail(400, '練習模式設定不正確');
+    if (set.practice !== 'off' && !exam.practice_code) set.practice_code = await freshCode();
   }
   const keys = Object.keys(set);
   if (keys.length) await run(`UPDATE exams SET ${keys.map((k) => `${k}=?`).join(',')} WHERE id=?`, ...Object.values(set), exam.id);
@@ -246,16 +250,6 @@ teacher.put('/exams/:id/selection', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 // 選題模式。隨機與指定範圍：把符合條件的題目設為抽題範圍，學生開始作答時各自抽題。內容不完整，或需修正且尚未校對的題目不會被抽到
-export function parseRanges(text) {
-  const out = [];
-  for (const part of str(text ?? '', 500, '題號範圍').normalize('NFKC').replace(/\s*[-~–—至到]\s*/g, '-').split(/[\s,、;]+/).filter(Boolean)) {
-    const m = part.match(/^(\d{1,5})(?:-(\d{1,5}))?$/) || fail(400, `看不懂「${part}」，請輸入題號範圍，例如 1-100, 250-300`);
-    const a = Number(m[1]); const b = Number(m[2] ?? m[1]);
-    if (a > b) fail(400, `範圍「${part}」的起始題號大於結束題號`);
-    out.push([a, b]);
-  }
-  return out.length ? out : fail(400, '請輸入題號範圍，例如 1-100');
-}
 teacher.post('/exams/:id/pick', wrap(async (req, res) => {
   const exam = await draftExam(req);
   const { mode, ranges, pdf_id: pdf, reviewed_only: only } = req.body;
@@ -278,16 +272,18 @@ teacher.post('/exams/:id/pick', wrap(async (req, res) => {
 
 /* ───────── 發布與管理 ───────── */
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+async function freshCode() { // 測驗與練習共用代碼空間，首頁輸入任一種都能進入
+  for (;;) {
+    const c = Array.from({ length: 6 }, () => CODE_CHARS[crypto.randomInt(CODE_CHARS.length)]).join('');
+    if (!(await get('SELECT 1 x FROM exams WHERE code=? OR practice_code=?', c, c))) return c;
+  }
+}
 teacher.post('/exams/:id/publish', wrap(async (req, res) => {
   const exam = await draftExam(req);
   if (await get(`SELECT 1 x FROM pdfs WHERE exam_id=? AND status='processing'`, exam.id)) fail(409, 'PDF 仍在處理中，請稍候再發布');
   const problems = publishProblems(exam, await all('SELECT * FROM questions WHERE exam_id=?', exam.id));
   if (problems.length) fail(422, '試卷尚未符合發布條件', { problems });
-  let { code } = exam;
-  while (!code) {
-    const c = Array.from({ length: 6 }, () => CODE_CHARS[crypto.randomInt(CODE_CHARS.length)]).join('');
-    if (!(await get('SELECT 1 x FROM exams WHERE code=?', c))) code = c;
-  }
+  const code = exam.code || await freshCode();
   // 條件併入 SQL，避免檢查後、發布前題目又被改動
   const stmts = [[`UPDATE exams SET status='published', code=?, published_at=? WHERE id=? AND status='draft' 
     AND NOT EXISTS(SELECT 1 FROM questions WHERE exam_id=exams.id AND selected=1 AND (reviewed=0 OR answer IS NULL))
@@ -319,9 +315,10 @@ teacher.post('/exams/:id/reopen', wrap(async (req, res) => {
 }));
 teacher.get('/exams/:id/qr.svg', wrap(async (req, res) => {
   const exam = await ownExam(req);
-  if (!exam.code) fail(404, '尚未發布');
+  const drill = req.query.kind === 'practice'; const code = drill ? exam.practice_code : exam.code;
+  if (!code) fail(404, drill ? '尚未開放練習' : '尚未發布');
   const base = /^https?:\/\/[\w.:[\]-]+$/.test(req.query.base || '') ? req.query.base : `${req.protocol}://${req.headers.host}`;
-  res.type('image/svg+xml').send(await QRCode.toString(`${base}/t/${exam.code}`, { type: 'svg', margin: 1 }));
+  res.type('image/svg+xml').send(await QRCode.toString(`${base}/${drill ? 'p' : 't'}/${code}`, { type: 'svg', margin: 1 }));
 }));
 
 /* ───────── 成績 ───────── */

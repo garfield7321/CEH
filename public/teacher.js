@@ -80,7 +80,7 @@ async function examView(id, tab) {
   let S = await api('GET', `/exams/${id}`);
   const E = () => S.exam;
   const draft = E().status === 'draft';
-  const tabs = draft ? { import: '匯入 PDF', edit: '校對與選題', order: '排序與配分', publish: '設定與發布' } : { run: '測驗連結', results: '作答與成績' };
+  const tabs = draft ? { import: '匯入 PDF', edit: '校對與選題', order: '排序與配分', publish: '設定與發布', practice: '練習模式' } : { run: '測驗連結', results: '作答與成績', practice: '練習模式' };
   if (!tabs[tab]) tab = draft ? (S.questions.length ? 'edit' : 'import') : 'run';
   document.title = `${E().title}｜教師端`;
   let sel = S.questions.filter((q) => q.selected).sort((a, b) => a.position - b.position || a.id - b.id).map((q) => q.id);
@@ -105,7 +105,7 @@ async function examView(id, tab) {
       draft && h('div.row', counter, h('button.btn.small', { onclick: guard(preview) }, '學生視角預覽'))),
     h('nav.tabs', Object.entries(tabs).map(([k, v]) => h('a', { href: `#/exam/${id}/${k}`, 'aria-current': k === tab ? 'page' : undefined }, v)))), body);
   paintCounter();
-  await ({ import: importTab, edit: editTab, order: orderTab, publish: publishTab, run: runTab, results: resultsTab })[tab]();
+  await ({ import: importTab, edit: editTab, order: orderTab, publish: publishTab, run: runTab, results: resultsTab, practice: practiceTab })[tab]();
 
   function editExam() {
     const d = dialog(h('form', { onsubmit: guard(async (e) => {
@@ -369,19 +369,38 @@ async function examView(id, tab) {
       h('p.note', '發布後題目會鎖定，並產生作答連結與測驗代碼。尚無學生作答前，可退回編輯。'), btn)));
   }
 
-  /* 已發布 */
-  async function runTab() {
+  /* 連結與 QR Code：測驗、練習共用 */
+  async function shareBox(kind) {
+    const drill = kind === 'practice'; const code = drill ? E().practice_code : E().code;
     const cfg = await api('GET', '/config'); const bases = [location.origin, ...cfg.lan];
     const box = h('div.share');
     const base = h('select', { 'aria-label': '連結網址', onchange: () => draw() }, bases.map((b) => h('option', { value: b }, b)));
     if (cfg.lan.length) base.value = cfg.lan[0];
     const draw = () => {
-      const link = `${base.value}/t/${E().code}`;
-      box.replaceChildren(h('img.qr', { src: `/api/exams/${id}/qr.svg?base=${encodeURIComponent(base.value)}`, alt: '作答連結 QR Code' }), h('div', h('p.meta', '測驗代碼'), h('p.bigcode', E().code), h('p.meta', '作答連結'), h('p', h('a', { href: link, target: '_blank', rel: 'noopener' }, link)),
-        h('button.btn.small', { onclick: guard(async () => { try { await navigator.clipboard.writeText(link); toast('已複製作答連結'); } catch { throw new Error('瀏覽器不允許自動複製，請手動選取連結'); } }) }, '複製連結')));
+      const link = `${base.value}/${drill ? 'p' : 't'}/${code}`;
+      box.replaceChildren(h('img.qr', { src: `/api/exams/${id}/qr.svg?kind=${kind}&base=${encodeURIComponent(base.value)}`, alt: `${drill ? '練習' : '作答'}連結 QR Code` }), h('div', h('p.meta', drill ? '練習代碼' : '測驗代碼'), h('p.bigcode', code), h('p.meta', drill ? '練習連結' : '作答連結'), h('p', h('a', { href: link, target: '_blank', rel: 'noopener' }, link)),
+        h('button.btn.small', { onclick: guard(async () => { try { await navigator.clipboard.writeText(link); toast(`已複製${drill ? '練習' : '作答'}連結`); } catch { throw new Error('瀏覽器不允許自動複製，請手動選取連結'); } }) }, '複製連結')));
     };
     draw();
-    body.replaceChildren(h('main.page.narrow', h('section.panel', cfg.lan.length > 0 && [h('p.note', '目前在本機執行。學生需與這台電腦在同一個網路，並使用下列網址。'), base], box),
+    return h('section.panel', cfg.lan.length > 0 && [h('p.note', '目前在本機執行。學生需與這台電腦在同一個網路，並使用下列網址。'), base], box);
+  }
+
+  /* 練習模式 */
+  async function practiceTab() {
+    const ready = S.questions.filter((q) => q.reviewed && q.answer).length; const e = E(); const on = e.practice !== 'off';
+    const modes = { off: ['不開放', ''], auto: ['開放，測驗進行中自動暫停', '避免學生在測驗時利用練習查答案。'], always: ['一律開放', '測驗進行中也能練習，學生可能查到測驗題目的答案。'] };
+    const save = guard(async (ev) => { ev.preventDefault(); await api('PATCH', `/exams/${id}`, { practice: new FormData(ev.target).get('practice') }); await reload(); await practiceTab(); toast('設定已儲存'); });
+    const share = on && await shareBox('practice');
+    body.replaceChildren(h('main.page.narrow', h('form.panel', { onsubmit: save }, h('h2', '學生練習模式'), h('p', `學生自己選範圍、題數或勾選題目，每題按「確定」後立即看到對錯與正確答案。題庫是已校對的 ${ready} 題，不限有沒有選入試卷。`),
+      h('fieldset.kinds', h('legend', '是否開放'), Object.entries(modes).map(([k, [title, note]]) => h('label.kind', h('input', { type: 'radio', name: 'practice', value: k, checked: e.practice === k }), h('span', title, note && h('small.meta', note))))),
+      h('p.note', '練習不需填寫姓名、不計入成績，也不會留下紀錄。進度與錯題只存在學生自己的裝置。'), h('button.btn.primary', '儲存設定')),
+    e.practice === 'auto' && e.status === 'published' && h('p.warn-text', '測驗進行中，練習目前暫停。結束測驗後會自動恢復。'), share));
+  }
+
+  /* 已發布 */
+  async function runTab() {
+    const share = await shareBox('test');
+    body.replaceChildren(h('main.page.narrow', share,
       h('section.panel', h('h2', E().status === 'published' ? '測驗進行中' : '測驗已結束'),
         h('div.row', E().status === 'published' ? h('button.btn.danger', { onclick: guard(async () => {
           if (!await confirmBox('結束測驗', '學生將無法再開始作答，作答中的試卷會立即收回並批改，未確認的答案不計分。', '結束並收卷', true)) return;

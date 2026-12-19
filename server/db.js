@@ -125,7 +125,9 @@ const SCHEMA = [
 
 // 舊資料庫升級用的新增欄位。pick_mode：manual 全班同一份；random／range 每位學生各自抽題
 // question_ids：該生抽到的題目（依出題順序的 JSON 陣列），全班同一份時為 NULL
-const ADDED = [['exams', 'pick_mode', `TEXT NOT NULL DEFAULT 'manual'`], ['attempts', 'question_ids', 'TEXT']];
+const ADDED = [['exams', 'pick_mode', `TEXT NOT NULL DEFAULT 'manual'`], ['attempts', 'question_ids', 'TEXT'],
+  // 練習模式：off 不開放；auto 開放，但測驗進行中暫停；always 一律開放
+  ['exams', 'practice', `TEXT NOT NULL DEFAULT 'off'`], ['exams', 'practice_code', 'TEXT']];
 
 export async function initDb() {
   if (PG_URL) await client.init();

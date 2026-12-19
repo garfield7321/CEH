@@ -5,6 +5,7 @@ import express from 'express';
 import { HttpError, lanUrls } from './util.js';
 import { isCloud } from './db.js';
 import { student } from './student.js';
+import { practice } from './practice.js';
 import { teacher, MAX_PDF } from './teacher.js';
 
 const require = createRequire(import.meta.url);
@@ -25,6 +26,7 @@ app.use('/vendor/pdfjs', express.static(path.dirname(require.resolve('pdfjs-dist
 app.use(express.static(PUBLIC, { index: false, setHeaders: (r) => r.set('Cache-Control', 'no-cache') }));
 app.get('/', (q, r) => r.sendFile(path.join(PUBLIC, 'index.html')));
 app.get('/t/:code', (q, r) => r.sendFile(path.join(PUBLIC, 'take.html')));
+app.get('/p/:code', (q, r) => r.sendFile(path.join(PUBLIC, 'practice.html')));
 app.get('/teacher', (q, r) => r.sendFile(path.join(PUBLIC, 'teacher.html')));
 app.get('/healthz', (q, r) => r.send('ok'));
 
@@ -47,6 +49,7 @@ api.get('/config', (req, res) => {
   });
 });
 api.use(student);
+api.use(practice);
 api.use(teacher);
 api.use((req, res, next) => next(new HttpError(404, '找不到此功能')));
 

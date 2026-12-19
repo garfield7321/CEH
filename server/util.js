@@ -33,3 +33,13 @@ export function sample(list, n) {
   for (let i = 0; i < Math.min(n, a.length); i++) { const j = crypto.randomInt(i, a.length); [a[i], a[j]] = [a[j], a[i]]; }
   return a.slice(0, n);
 }
+export function parseRanges(text) {
+  const out = [];
+  for (const part of str(text ?? '', 500, '題號範圍').normalize('NFKC').replace(/\s*[-~–—至到]\s*/g, '-').split(/[\s,、;]+/).filter(Boolean)) {
+    const m = part.match(/^(\d{1,5})(?:-(\d{1,5}))?$/) || fail(400, `看不懂「${part}」，請輸入題號範圍，例如 1-100, 250-300`);
+    const a = Number(m[1]); const b = Number(m[2] ?? m[1]);
+    if (a > b) fail(400, `範圍「${part}」的起始題號大於結束題號`);
+    out.push([a, b]);
+  }
+  return out.length ? out : fail(400, '請輸入題號範圍，例如 1-100');
+}

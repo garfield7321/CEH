@@ -150,10 +150,39 @@ test('隨機與指定範圍：每位學生各自抽題、作答、計分與統�
   assert.equal(csv.length, 9); assert.ok(csv.every((l) => l.length === 9 + 5 * 4)); assert.equal(csv[1][9], String((await list()).find((q) => q.id === sets[0][0]).source_no)); assert.equal(csv[1][12], '20');
 });
 
+test('練習模式：學生自主選題、即時核對、測驗進行中暫停', async () => {
+  const { id } = await T.ok('POST', '/exams', { title: '練習卷', question_count: 2 });
+  const ids = []; for (let i = 0; i < 12; i++) ids.push((await T.ok('POST', `/exams/${id}/questions`, Q(i + 1, 'ABCD'[i % 4], { reviewed: i < 10 }))).id);
+  const { run } = await import('../server/db.js'); for (const [i, q] of ids.entries()) await run('UPDATE questions SET source_no=? WHERE id=?', i + 1, q);
+  const exam = async () => (await T.ok('GET', `/exams/${id}`)).exam;
+  assert.equal((await T.req('GET', `/exams/${id}/qr.svg?kind=practice`)).status, 404);
+  assert.equal((await T.req('PATCH', `/exams/${id}`, { practice: 'x' })).status, 400);
+  await T.ok('PATCH', `/exams/${id}`, { practice: 'auto' }); const { practice_code: code } = await exam(); assert.match(code, /^[A-Z0-9]{6}$/);
+  const c = new Client(); const P = `/practice/${code}`;
+  assert.deepEqual(await c.ok('GET', P), { title: '練習卷', total: 10, from: 1, to: 10, max: 200 });
+  assert.equal((await c.ok('GET', `${P}/list`)).length, 10, '未校對的題目不列入');
+  const ask = (b) => c.req('POST', `${P}/questions`, b);
+  const r = await ask({ ranges: '2-4, 11', order: 'asc' }); assert.deepEqual(r.data.questions.map((q) => q.no), [2, 3, 4]);
+  for (const x of [r, await c.req('GET', `${P}/list`)]) assert.ok(!/answer|note|reviewed/.test(x.buf.toString()), '不可外洩答案');
+  const seen = new Set(); for (let i = 0; i < 8; i++) { const q = (await ask({ count: 4, order: 'random' })).data.questions.map((x) => x.id); assert.equal(new Set(q).size, 4); seen.add(q.join()); } assert.ok(seen.size > 4);
+  assert.deepEqual((await ask({ ids: [ids[5], ids[1], ids[11], 999999] })).data.questions.map((q) => q.id), [ids[5], ids[1]]);
+  for (const b of [{ ranges: '50-60' }, { ranges: 'x' }, { count: 0 }, { count: 1.5 }, { ids: 'a' }, { ids: [] }]) assert.equal((await ask(b)).status, 400, JSON.stringify(b));
+  assert.deepEqual(await c.ok('POST', `${P}/check`, { id: ids[1], choice: 'B' }), { correct: true, answer: 'B' });
+  assert.deepEqual(await c.ok('POST', `${P}/check`, { id: ids[2], choice: 'B' }), { correct: false, answer: 'C' });
+  assert.equal((await c.req('POST', `${P}/check`, { id: ids[11], choice: 'B' })).status, 404); assert.equal((await c.req('POST', `${P}/check`, { id: ids[1], choice: 'Z' })).status, 400);
+  // 測驗進行中：auto 暫停、always 可用；結束後恢復
+  await T.ok('PUT', `/exams/${id}/selection`, { ids: ids.slice(0, 2) }); await T.ok('POST', `/exams/${id}/publish`, {});
+  for (const x of [await c.req('GET', P), await c.req('GET', `${P}/list`), await ask({}), await c.req('POST', `${P}/check`, { id: ids[1], choice: 'B' })]) assert.equal(x.status, 403);
+  await T.ok('PATCH', `/exams/${id}`, { practice: 'always' }); await c.ok('GET', P); await T.ok('PATCH', `/exams/${id}`, { practice: 'auto' });
+  await T.ok('POST', `/exams/${id}/close`, {}); await c.ok('GET', P); assert.equal((await exam()).practice_code, code, '代碼不變');
+  assert.equal((await T.ok('GET', `/exams/${id}/results`)).attempts.length, 0, '練習不產生成績');
+  await T.ok('PATCH', `/exams/${id}`, { practice: 'off' }); assert.equal((await c.req('GET', P)).status, 404);
+});
+
 test('舊資料庫啟動時自動補上新欄位，既有試卷維持全班同一份', async () => {
   const { run, get } = await import('../server/db.js');
   const { code } = await publish('舊試卷', ['A', 'B']); const { c, s } = await start(code, '1', '1', '甲');
-  await run('ALTER TABLE exams DROP COLUMN pick_mode'); await run('ALTER TABLE attempts DROP COLUMN question_ids');
+  await run('ALTER TABLE exams DROP COLUMN pick_mode'); await run('ALTER TABLE attempts DROP COLUMN question_ids'); await run('ALTER TABLE exams DROP COLUMN practice'); await run('ALTER TABLE exams DROP COLUMN practice_code');
   await initDb(); await initDb();
   assert.equal((await get('SELECT pick_mode FROM exams WHERE code=?', code)).pick_mode, 'manual');
   assert.deepEqual((await c.ok('GET', `/take/${code}`)).questions.map((q) => q.id), s.questions.map((q) => q.id));
